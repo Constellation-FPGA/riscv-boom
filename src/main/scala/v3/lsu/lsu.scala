@@ -1151,10 +1151,17 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
 
   val s0_executing_loads = WireInit(VecInit((0 until numLdqEntries).map(x=>false.B)))
 
+  /* Build up the notion of a handle control instruction on the head of the
+   * store queue.
+   *
+   * NOTE: The "unsafe" controlCommand accessor is used because we cannot be
+   * sure that the store queue entry we are working with "right now" (at the
+   * store queue's head) is actually a handle control instruction. Hence the
+   * need for the valid bit here. */
   val ctrl_st_handle = Handle(stq_commit_e.bits.addr.bits)
   htlb.io.cmd.valid        := false.B
   htlb.io.cmd.bits.hid     := ctrl_st_handle.hid
-  htlb.io.cmd.bits.command := ctrl_st_handle.controlCommand
+  htlb.io.cmd.bits.command := ctrl_st_handle.controlCommandUnsafe()
   htlb.io.cmd.bits.data    := stq_commit_e.bits.data.bits
 
 
@@ -1186,6 +1193,8 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
       // rewind stq_execute_head and run the command again.
       htlb.io.cmd.valid := stq_execute_head === stq_head
       stq_execute_head  := Mux(htlb.io.cmd.fire, WrapInc(stq_execute_head, numStqEntries), stq_execute_head)
+      /* XXX: We assume that the HTLB finishes the control command in the same
+       * cycle it was issued! */
       stq(stq_execute_head).bits.succeeded := htlb.io.cmd.fire
     } .elsewhen (will_fire_store_commit(w)) {
       dmem_req(w).valid         := true.B

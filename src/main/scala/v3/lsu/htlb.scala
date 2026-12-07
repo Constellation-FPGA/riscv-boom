@@ -38,7 +38,7 @@ class HTLBReq(implicit p: Parameters) extends BoomBundle()(p) {
  * [[HandleControl]]. */
 class HTLBCmd(implicit p: Parameters) extends BoomBundle()(p) {
   val hid     = new HID() // the target of the command
-  val command = UInt(Handle.HANDLE_OFFSET_BITS.W) // see [[Handle.controlCommand]]
+  val command = HandleControl()
   val data    = UInt(xLen.W)
 }
 
@@ -274,16 +274,19 @@ sealed abstract class HTLB(cfg: HTLBConfig)(implicit p: Parameters)
    * TODO: Raise a handle fault for such an access to a control handle. */
   for (w <- 0 until memWidth) {
     val haddr   = io.req(w).bits.haddr
-    val command = haddr.controlCommand
+    /* NOTE: We must use the unsafe accessor here because this block is inside
+    * the abstract HTLB and EVERY incoming handle translation request goes
+    * through this code, including non-handle control operations. */
+    val command = haddr.controlCommandUnsafe()
     val magic   = HandleControl.MAGIC.U(xLen.W) | haddr.hid.id
     val access  = io.htlb_enabled && haddr.isControlAccess(io.req(w).bits.size)
 
     io.ctrl(w).valid := access && io.req(w).bits.cmd === rocket.M_XRD &&
-      (command === HandleControl.CMD_MAGIC_TEST.U || command === HandleControl.CMD_PROBE.U)
-    io.ctrl(w).bits  := Mux(command === HandleControl.CMD_PROBE.U, ctrl_probe(w), magic)
+      HandleControl.isReadCmd(command)
+    io.ctrl(w).bits  := Mux(command === HandleControl.CMD_PROBE, ctrl_probe(w), magic)
 
     io.ctrl_st(w) := access && io.req(w).bits.cmd === rocket.M_XWR &&
-      command === HandleControl.CMD_INVALIDATE.U
+      HandleControl.isWriteCmd(command)
   }
 
   assert(implies(io.mem.req.valid,
@@ -623,7 +626,7 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
   // the HTE after all older stores are done (the LSU waits for them), so its
   // fill is current. An htInval invalidation in the same cycle goes first.
   io.cmd.ready := htw.io.req.ready && !inval_one
-  val cmd_inval = io.cmd.fire && io.cmd.bits.command === HandleControl.CMD_INVALIDATE.U
+  val cmd_inval = io.cmd.fire && io.cmd.bits.command === HandleControl.CMD_INVALIDATE
 
   cache.io.inval.valid := io.clear_htlb || inval_one || inval_all || cmd_inval
   cache.io.inval.bits.all := io.clear_htlb || inval_all

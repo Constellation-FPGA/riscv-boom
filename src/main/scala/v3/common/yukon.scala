@@ -80,16 +80,27 @@ final class Handle extends Bundle {
   /** This handle's offset within the object pointed to by this handle. */
   def offset: HandleOffset = split()._3
 
-  /** The index of the handle control command that a control handle selects.
+  /** Return the command of a handle control operation and whether it was
+   * actually a valid handle command.
+   *
    * Only meaningful when [[isControl]] is true. See [[HandleControl]]. */
-  def controlCommand: UInt = offset.offset >> HandleControl.COMMAND_SIZE
+  def controlCommand(): (HandleControl.Type, Bool) = HandleControl.fromBits(offset.offset)
+
+  /** The command of a handle control operation.
+   *
+   * Only meaningful when [[isControl]] is true. See [[HandleControl]].
+   *
+   * NOTE: As this function's name implies, it is unsafe to use! It does
+   * ABSOLUTELY NO checking of the handle before returning the handle control
+   * command from the underlying maybe-Handle's bits. */
+  def controlCommandUnsafe(): HandleControl.Type = HandleControl.fromBitsUnsafe(offset.offset)
 
   /** Return true.B if an access of SIZE (log2 of the bytes) to these bits is a
    * control access: a control handle, an access of one whole command, and an
    * offset at the start of a command. See [[HandleControl]]. */
   def isControlAccess(size: UInt): Bool = isControl() &&
-    size === HandleControl.COMMAND_SIZE.U &&
-    offset.offset(HandleControl.COMMAND_SIZE - 1, 0) === 0.U
+    size === HandleControl.COMMAND_SHIFT.U &&
+    offset.offset(HandleControl.COMMAND_SHIFT - 1, 0) === 0.U
 
   /** Return true.B if this handle is within the bounds of the handle table,
     * based on the provided HTSIZE. Otherwise, return false.B. */
@@ -259,22 +270,73 @@ final object HandleException {
  * see the old HTLB state: software puts a FENCE after the store to order
  * them.
  */
-object HandleControl {
-  /** log2 of the size of a command in bytes. Command C is at byte offset
-   * C << COMMAND_SIZE. */
-  val COMMAND_SIZE: Int = 3
+object HandleControl extends ChiselEnum {
+  /** Command C is at bit offset C << COMMAND_SHIFT.
+   *
+   * This is present to ensure that compilers produce a single memory
+   * instruction for handle control instructions. For example, if commands are
+   * just at the end of the bit pattern, GCC has a hard time proving that these
+   * commands are nicely eight-byte aligned, so it will fall back to issuing
+   * eight one-byte memory operations to complete what should be a single memory
+   * operation. */
+  val COMMAND_SHIFT: Int = 3
+  val CMD_SIZE: Int = 29
+  require(CMD_SIZE + COMMAND_SHIFT == Handle.HANDLE_OFFSET_BITS,
+    s"Handle Control Commands must fit inside handle offset bits, $Handle.HANDLE_OFFSET_BITS")
 
   /** Load. Returns MAGIC with the target HID in the low 32 bits. Software
-   * uses it to test the control path. */
-  val CMD_MAGIC_TEST: Int = 0
+   * uses it to test the control path. A read returns MAGIC with the HID in the
+   * low 32 bits. */
+  val CMD_MAGIC_TEST = Value(0.U(CMD_SIZE.W))
   val MAGIC: BigInt = BigInt("79756b6f00000000", 16) // "yuko" in the high word
 
   /** Store. Invalidates the HTLB entry of the target HID. The store data is
    * ignored. */
-  val CMD_INVALIDATE: Int = 1
+  val CMD_INVALIDATE = Value(1.U(CMD_SIZE.W))
 
   /** Load. Returns the object base in the HTLB entry of the target HID, or 0
    * if the HTLB has no entry for it or the entry is a handle fault. The load
    * does not start a walk. */
-  val CMD_PROBE: Int = 2
+  val CMD_PROBE = Value(2.U(CMD_SIZE.W))
+
+  /** The set of possible commands which only perform reads. These should only
+   * be attached to load instructions. */
+  private val readCmds = Set(
+    CMD_MAGIC_TEST,
+    CMD_PROBE,
+  ).toSeq
+
+  /** The set of possible commands which perform writes, potentially reading in
+   * the process. These should only be attached to store instructions. */
+  private val writeCmds = Set(
+    CMD_INVALIDATE,
+  ).toSeq
+
+  /** Return true.B if CMD is a handle control command that reads data. */
+  def isReadCmd(cmd: HandleControl.Type): Bool = cmd.isOneOf(readCmds)
+
+  /** Return true.B if CMD is a handle control command that writes data. */
+  def isWriteCmd(cmd: HandleControl.Type): Bool = cmd.isOneOf(writeCmds)
+
+  /** Attempt to convert a set of bits to a [[HandleControl]] variant.
+   *
+   * @return Tuple of handle control variant and a [[Bool]] if the conversion
+   *         was possible. */
+  def fromBits(bits: Bits): (HandleControl.Type, Bool) = {
+    require(bits.getWidth == Handle.HANDLE_OFFSET_BITS,
+      s"Incorrect bit width for attempted conversion of bits to handle control command, given ${bits.getWidth}")
+    val raw = bits >> HandleControl.COMMAND_SHIFT
+    val cmdBits = raw(HandleControl.getWidth - 1, 0)
+    HandleControl.safe(cmdBits)
+  }
+
+  /** Convert a set of bits to a [[HandleControl]] variant.
+   *
+   * NOTE: As this function's name implies, it is unsafe to use! It does
+   * ABSOLUTELY NO checking of the bits' meaning before returning the handle
+   * control command from the bits. */
+  def fromBitsUnsafe(bits: Bits): HandleControl.Type = {
+    val (cmd, valid) = fromBits(bits)
+    cmd
+  }
 }

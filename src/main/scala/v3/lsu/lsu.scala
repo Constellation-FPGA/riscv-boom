@@ -1132,7 +1132,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
   val ctrl_st_handle = Handle(stq_commit_e.bits.addr.bits)
   htlb.io.cmd.valid     := false.B
   htlb.io.cmd.bits.hid  := ctrl_st_handle.hid
-  htlb.io.cmd.bits.reg  := ctrl_st_handle.offset.offset >> log2Ceil(Handle.HANDLE_WIDTH_BYTES)
+  htlb.io.cmd.bits.reg  := ctrl_st_handle.controlReg
   htlb.io.cmd.bits.data := stq_commit_e.bits.data.bits
 
 

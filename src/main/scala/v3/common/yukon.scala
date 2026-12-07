@@ -80,6 +80,11 @@ final class Handle extends Bundle {
   /** This handle's offset within the object pointed to by this handle. */
   def offset: HandleOffset = split()._3
 
+  /** The HTLB control register that a control handle selects: the offset
+   * divided by 8. Only meaningful when [[isControl]] is true. See
+   * [[HandleControl]]. */
+  def controlReg: UInt = offset.offset >> log2Ceil(Handle.HANDLE_WIDTH_BYTES)
+
   /** Return true.B if this handle is within the bounds of the handle table,
     * based on the provided HTSIZE. Otherwise, return false.B. */
   def inTable(htSize: UInt) = hid.inTable(htSize)
@@ -148,7 +153,7 @@ object Handle {
   /** Return true.B if ADDR has the control handle pattern (top bits 11).
     *
     * A control handle has the same fields as a handle. The offset field
-    * selects an HTLB control register: register R is at offset R * 8.
+    * selects an HTLB control register (see [[Handle.controlReg]]).
     * This is only meaningful in U-mode with the HTLB on. Elsewhere, top
     * bits 11 are a normal (supervisor) virtual address.
     */
@@ -224,6 +229,14 @@ final object HandleException {
 
 /** HTLB control registers. A load from a control handle reads register
  * (offset / 8). The HTLB completes the load without a memory access.
+ *
+ * Register R is at byte offset R * 8, so a 64-bit access to it is 8-byte
+ * aligned. Software can then use a plain 64-bit load or store through a C
+ * pointer. A compiler that keeps accesses aligned (RISC-V GCC does by
+ * default) splits an access with less alignment into narrow loads and
+ * stores, and each of them is a separate control access. A load narrower
+ * than 64 bits reads the bytes at its offset in the register, as from
+ * memory.
  *
  * A store to a control handle runs a command. The HTLB runs it after the
  * ROB commits the store and all older stores are done, so a command never

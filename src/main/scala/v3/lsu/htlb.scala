@@ -35,7 +35,7 @@ class HTLBReq(implicit p: Parameters) extends BoomBundle()(p) {
 /** A command from a store to a control handle. See [[HandleControl]]. */
 class HTLBCmd(implicit p: Parameters) extends BoomBundle()(p) {
   val hid  = new HID()
-  val reg  = UInt(Handle.HANDLE_OFFSET_BITS.W) // register number, offset / 8
+  val reg  = UInt(Handle.HANDLE_OFFSET_BITS.W) // see [[Handle.controlReg]]
   val data = UInt(xLen.W)
 }
 
@@ -268,7 +268,7 @@ sealed abstract class HTLB(cfg: HTLBConfig)(implicit p: Parameters)
    * access goes on to the DTLB and faults as before. */
   for (w <- 0 until memWidth) {
     val haddr = io.req(w).bits.haddr
-    val reg   = haddr.offset.offset >> log2Ceil(Handle.HANDLE_WIDTH_BYTES)
+    val reg   = haddr.controlReg
     val magic = HandleControl.MAGIC.U(xLen.W) | haddr.hid.id
 
     io.ctrl(w).valid := io.htlb_enabled && haddr.isControl() &&

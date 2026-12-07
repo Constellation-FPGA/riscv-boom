@@ -9,6 +9,7 @@ import freechips.rocketchip.rocket.HellaCacheIO
 import freechips.rocketchip.util.Split
 
 import boom.v3.common._
+import boom.v3.util.OverwritingQueue
 
 /** A request made to an HTLB.
  *
@@ -169,11 +170,14 @@ final class HTLBPerfIO()(implicit p: Parameters) extends BoomBundle()(p) {
  *
  * @param htwCfg The Handle Table Walker ([[HTWConfig]]) configuration.
  * @param htCacheCfg The Handle Table Cache ([[HTCacheConfig]]) configuration.
+ * @param hteTracerCfg The Handle Translation Tracer Queue ([[HTETracerConfig]])
+ *        configuration.
  */
 case class HTLBConfig(
   htwCfg: HTWConfig,
   htCacheCfg: HTCacheConfig,
   lgMaxSize: Int,
+  hteTracerCfg: HTETracerConfig,
 )
 
 /** Handle Translation Lookaside Buffer.
@@ -456,6 +460,10 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
    * there is only one walker (HTW) and it is shared between all lanes.*/
   val cache = Module(new HTCache(cfg.htCacheCfg))
   val htw = Module(new HTW(cfg.htwCfg))
+  val hidXlateTrace = Module(new OverwritingQueue(
+    gen = new HID(),
+    entries = cfg.hteTracerCfg.entries,
+  ))
   htw.io.htBase := io.htBase
   htw.io.mem <> io.mem
   io.miss_rdy := htw.io.req.ready
@@ -467,6 +475,17 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
    * A walk that starts in this cycle reads the HTE after all older stores are
    * done (the LSU waits for them), so its fill is current. */
   io.cmd.ready := htw.io.req.ready
+
+  /* We allow HIDs that experienced a fault during translation to be placed in
+   * the translation trace, because that does provide some information for NCW. */
+  hidXlateTrace.io.enq.valid := htw.io.fill.valid
+  hidXlateTrace.io.enq.bits := htw.io.fill.bits.hid
+  /* The HTLB is ready to receive something from the queue only when a handle
+   * control instruction enters the HTLB. Otherwise, we are not ready, even if
+   * the tracing queue has a valid entry stored there. */
+  hidXlateTrace.io.deq.ready := io.req(0).bits.haddr.isControl()
+  require(memWidth == 1,
+    s"HID Tracing Queue only works with memWidth == 1, you have memWidth=$memWidth")
 
   io.perf.fill := htw.io.fill.valid && !htw.io.fill.bits.fault
 

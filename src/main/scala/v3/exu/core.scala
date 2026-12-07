@@ -1428,19 +1428,12 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
   /* For Custom CSR numbering, see freechips.rocketchip.tile.CustomCSRs class. */
   /* NOTE: bpmCSR is NOT included in these configs, so chickenCSR is ID 0! */
 
-  /* Provide default connections for the handle table dump address CSR. */
-  csr.io.customCSRs(3).set := false.B
-  csr.io.customCSRs(3).sdata := 0.U
-  // While dumping the handle table to memory, we must disable interrupts.
-  // csr.io.clear_mie := false.B
-
   /* Increment the CSR counting number of L2 TLB accesses */
-  csr.io.customCSRs(4).set := io.lsu.perf.tlbMiss
-  csr.io.customCSRs(4).sdata := csr.io.customCSRs(4).value + 1.U
+  csr.io.customCSRs(3).set := io.lsu.perf.tlbMiss
+  csr.io.customCSRs(3).sdata := csr.io.customCSRs(3).value + 1.U
 
   io.lsu.htBase := custom_csrs.htBase // NOTE: Any bit set will enable HTLB.
   io.lsu.htSize := custom_csrs.htSize
-  io.lsu.htDump := custom_csrs.htDump
   io.lsu.clear_htlb := csr.io.clear_htlb
 
   //-------------------------------------------------------------

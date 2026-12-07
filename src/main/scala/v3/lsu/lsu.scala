@@ -159,8 +159,6 @@ class LSUCoreIO(implicit p: Parameters) extends BoomBundle()(p)
   /** The size of the handle table in memory. The size is the maximum number of
    * [[Handle]]s that will be in the handle table at once. */
   val htSize = Input(UInt(xLen.W))
-  /** The base address where HTLB dumps should be placed in memory. */
-  val htDump = Input(UInt(xLen.W))
   /** "Command wire" to completely empty/clear out the HTLB. */
   val clear_htlb = Input(Bool())
 }
@@ -308,7 +306,6 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
   htlb.io.clear_htlb := io.core.clear_htlb
   htlb.io.htBase := io.core.htBase
   htlb.io.htSize := io.core.htSize
-  htlb.io.htDump := io.core.htDump
 
   // Supervisor addresses must bypass the HTLB's narrow address response.
   val htlb_enabled = boomParams.usingHandles.B && io.core.htBase.orR &&

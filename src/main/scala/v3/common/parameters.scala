@@ -173,10 +173,6 @@ class BoomCustomCSRs(implicit p: Parameters) extends freechips.rocketchip.tile.C
     Some(CustomCSR(htBaseCSRId,  (BigInt(1) << 64) - 1, Some(BigInt(0x00000000L))))
   }
 
-  override def htDumpCSR = {
-    Some(CustomCSR(htDumpCSRId,  (BigInt(1) << 64) - 1, Some(BigInt(0x00000000L))))
-  }
-
   override def htSizeCSR = {
     Some(CustomCSR(htSizeCSRId,  (BigInt(1) << 64) - 1, Some(BigInt(0x00000000L))))
   }

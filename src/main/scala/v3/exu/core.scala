@@ -1434,23 +1434,13 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
   // While dumping the handle table to memory, we must disable interrupts.
   // csr.io.clear_mie := false.B
 
-  when (io.lsu.htInvald) {
-    midas.targetutils.SynthesizePrintf(printf("[Core] HTLB Invalidation Completed\n"))
-  }
-
-  /* When the HTLB states that handle table is invalidated, clear out the CSR
-   * that tells us which handle to invalidate, preventing an infinite loop. */
-  csr.io.customCSRs(4).set := io.lsu.htInvald
-  csr.io.customCSRs(4).sdata := 0.U
-
   /* Increment the CSR counting number of L2 TLB accesses */
-  csr.io.customCSRs(5).set := io.lsu.perf.tlbMiss
-  csr.io.customCSRs(5).sdata := csr.io.customCSRs(5).value + 1.U
+  csr.io.customCSRs(4).set := io.lsu.perf.tlbMiss
+  csr.io.customCSRs(4).sdata := csr.io.customCSRs(4).value + 1.U
 
   io.lsu.htBase := custom_csrs.htBase // NOTE: Any bit set will enable HTLB.
   io.lsu.htSize := custom_csrs.htSize
   io.lsu.htDump := custom_csrs.htDump
-  io.lsu.htInval := HID(custom_csrs.htInval(Handle.HANDLE_ID_BITS-1, 0))
   io.lsu.clear_htlb := csr.io.clear_htlb
 
   //-------------------------------------------------------------

@@ -161,10 +161,6 @@ class LSUCoreIO(implicit p: Parameters) extends BoomBundle()(p)
   val htSize = Input(UInt(xLen.W))
   /** The base address where HTLB dumps should be placed in memory. */
   val htDump = Input(UInt(xLen.W))
-  /** Handle to be invalidated in the HTLB. */
-  val htInval = Input(new HID())
-  /** Feedback to handle invalidation CSR that invalidation is complete. */
-  val htInvald = Output(Bool())
   /** "Command wire" to completely empty/clear out the HTLB. */
   val clear_htlb = Input(Bool())
 }
@@ -310,8 +306,6 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
   val htlb = Module(new YukonHTLB(boomParams.htlbConfig))
   io.htlb_mem <> htlb.io.mem
   htlb.io.clear_htlb := io.core.clear_htlb
-  htlb.io.htInval := io.core.htInval
-  io.core.htInvald := htlb.io.htInvald
   htlb.io.htBase := io.core.htBase
   htlb.io.htSize := io.core.htSize
   htlb.io.htDump := io.core.htDump

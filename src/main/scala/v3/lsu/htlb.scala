@@ -197,10 +197,6 @@ sealed abstract class HTLB(cfg: HTLBConfig)(implicit p: Parameters)
     val htBase = Input(UInt(xLen.W))
     /** The base address where HTLB dumps should be placed in memory. */
     val htDump = Input(UInt(maxSVAddrBits.W))
-    /** Handle to be invalidated in the HTLB. */
-    val htInval = Input(new HID())
-    /** Feedback to handle invalidation CSR that invalidation is complete. */
-    val htInvald = Output(Bool())
     /** Raise to true.B to completely empty/clear out the HTLB. */
     val clear_htlb = Input(Bool())
     /** The size of the handle table in memory in bytes. */
@@ -356,7 +352,6 @@ final class FaultingHTLB(cfg: HTLBConfig)(implicit p: Parameters)
   io.mem.uncached_resp.foreach(_.ready := true.B)
 
   io.miss_rdy := true.B
-  io.htInvald := false.B
   io.cmd.ready := true.B
   ctrl_probe.foreach(_ := 0.U) // no entries: every probe misses
 
@@ -597,16 +592,8 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
 
   // Invalidation
 
-  // htInval is a CSR that software writes to request an invalidation.
-  // The CSR clears itself when htInvald asserts, so we don't need pulse logic.
-  val inval_one = htw.io.req.ready && !io.htInval.hidZero()
-  val inval_all = inval_one && io.htInval === HID(Fill(Handle.HANDLE_ID_BITS, 1.B))
-  // TODO: Re-add this assertion and make it work!
-  // assert(!(inval_one && inval_all),
-  //   "[yukonhtlb] Cannot invalidate a single handle and all handles at same time")
-
   // Prioritize invalidation over handling a miss.
-  htw.io.req.valid := any_miss && !inval_one
+  htw.io.req.valid := any_miss
   htw.io.req.bits  := walk_hid
   htw.io.htw_enabled := io.htlb_enabled
 
@@ -616,23 +603,25 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
    * HTW. However, if an "invalidate all HIDs" is requested, it makes sense to
    * invalidate all HT0->HT1 mappings as well, because that is a fairly
    * "destructive" operation overall. */
-  htw.io.inval.valid := io.clear_htlb || inval_all
-  htw.io.inval.bits.all := io.clear_htlb || inval_all
+  htw.io.inval.valid := io.clear_htlb
+  htw.io.inval.bits.all := io.clear_htlb
   htw.io.inval.bits.hid := DontCare // HTW does not cache HIDs
 
   // Control store commands. A walk in progress reads the HTE before the
   // command and fills after it, so wait for the HTW to be ready: then the
   // walk's entry is invalidated too. A walk that starts in this cycle reads
   // the HTE after all older stores are done (the LSU waits for them), so its
-  // fill is current. An htInval invalidation in the same cycle goes first.
-  io.cmd.ready := htw.io.req.ready && !inval_one
+  // fill is current.
+  io.cmd.ready := htw.io.req.ready
   val cmd_inval = io.cmd.fire && io.cmd.bits.command === HandleControl.CMD_INVALIDATE
 
-  cache.io.inval.valid := io.clear_htlb || inval_one || inval_all || cmd_inval
-  cache.io.inval.bits.all := io.clear_htlb || inval_all
-  cache.io.inval.bits.hid := Mux(inval_one, io.htInval, io.cmd.bits.hid)
+  cache.io.inval.valid := io.clear_htlb || cmd_inval
+  cache.io.inval.bits.all := io.clear_htlb
+  cache.io.inval.bits.hid := io.cmd.bits.hid
 
-  io.htInvald := inval_one || inval_all
+  when (cache.io.inval.fire) {
+    midas.targetutils.SynthesizePrintf(printf("[YukonHTLB] HTLB Invalidation Completed\n"))
+  }
 
   // ------------------------------------------------------------------------------------------------
   // ------------------------------------------------------------------------------------------------
@@ -649,12 +638,6 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
     )
   }
 
-  when(inval_one) {
-    midas.targetutils.SynthesizePrintf(
-      printf("HTLB.htInval: cycle=%d hid=0x%x\n", timeline.cycle, io.htInval.asUInt)
-    )
-  }
-
   when(cmd_inval) {
     midas.targetutils.SynthesizePrintf(
       printf("HTLB.cmd.inval: cycle=%d hid=0x%x\n", timeline.cycle, io.cmd.bits.hid.id)
@@ -663,12 +646,10 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
   midas.targetutils.PerfCounter(cmd_inval, "htlb_ctrl_inval", "htlb_ctrl_inval")
 
   midas.targetutils.PerfCounter(io.clear_htlb, "htlb_clear", "htlb_clear")
-  midas.targetutils.PerfCounter(inval_one && !inval_all, "htlb_inval_one", "htlb_inval_one")
-  midas.targetutils.PerfCounter(inval_all, "htlb_inval_all", "htlb_inval_all")
-  midas.targetutils.PerfCounter(!io.htInval.hidZero() && !htw.io.req.ready,
+  midas.targetutils.PerfCounter(!io.cmd.bits.hid.hidZero() && !htw.io.req.ready,
     "htlb_inval_wait", "htlb_inval_wait")
 
-  val walk_start = htw.io.req.ready && io.htlb_enabled && !io.clear_htlb && !inval_one && any_miss
+  val walk_start = htw.io.req.ready && io.htlb_enabled && !io.clear_htlb && !cmd_inval && any_miss
 
   io.perf.walk_start := walk_start
   io.perf.walk_lane  := walk_lane

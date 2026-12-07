@@ -80,10 +80,6 @@ final class Handle extends Bundle {
   /** This handle's offset within the object pointed to by this handle. */
   def offset: HandleOffset = split()._3
 
-  /** The HTLB control register that a control handle selects. Only
-   * meaningful when [[isControl]] is true. See [[HandleControl]]. */
-  def controlReg: UInt = offset.offset
-
   /** Return true.B if this handle is within the bounds of the handle table,
     * based on the provided HTSIZE. Otherwise, return false.B. */
   def inTable(htSize: UInt) = hid.inTable(htSize)
@@ -152,7 +148,7 @@ object Handle {
   /** Return true.B if ADDR has the control handle pattern (top bits 11).
     *
     * A control handle has the same fields as a handle. The offset field
-    * is the HTLB control register number (see [[Handle.controlReg]]).
+    * selects an HTLB control register: register R is at offset R * 8.
     * This is only meaningful in U-mode with the HTLB on. Elsewhere, top
     * bits 11 are a normal (supervisor) virtual address.
     */
@@ -226,10 +222,8 @@ final object HandleException {
   }
 }
 
-/** HTLB control registers. A load from a control handle reads the register
- * in its offset field. The HTLB completes the load without a memory access.
- * A control access has no alignment requirement. Each register is 64 bits;
- * a load narrower than 64 bits gets the low bits.
+/** HTLB control registers. A load from a control handle reads register
+ * (offset / 8). The HTLB completes the load without a memory access.
  *
  * A store to a control handle runs a command. The HTLB runs it after the
  * ROB commits the store and all older stores are done, so a command never

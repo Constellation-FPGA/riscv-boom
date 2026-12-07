@@ -841,6 +841,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
    * signals come from the address bits only, not from the HTLB entries. */
   class CtrlResp extends Bundle {
     val uop  = new MicroOp
+    val addr = UInt(log2Ceil(coreDataBytes).W)
     val data = UInt(xLen.W)
     val mem  = Bool() // the load is in its mem cycle: too early to write back
   }
@@ -949,9 +950,8 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
   }
 
   // exceptions
-  // A control access has no alignment requirement (see HandleControl).
-  val ma_ld = LSU.widthMap(memWidth)(w => will_fire_load_incoming(w) && exe_req(w).bits.mxcpt.valid && !exe_ctrl_ld(w)) // We get ma_ld in memaddrcalc
-  val ma_st = LSU.widthMap(memWidth)(w => (will_fire_sta_incoming(w) || will_fire_stad_incoming(w)) && exe_req(w).bits.mxcpt.valid && !exe_ctrl_st(w)) // We get ma_ld in memaddrcalc
+  val ma_ld = LSU.widthMap(memWidth)(w => will_fire_load_incoming(w) && exe_req(w).bits.mxcpt.valid) // We get ma_ld in memaddrcalc
+  val ma_st = LSU.widthMap(memWidth)(w => (will_fire_sta_incoming(w) || will_fire_stad_incoming(w)) && exe_req(w).bits.mxcpt.valid) // We get ma_ld in memaddrcalc
   val pf_ld = LSU.widthMap(memWidth)(w => dtlb.io.req(w).valid && dtlb.io.resp(w).pf.ld && exe_tlb_uop(w).uses_ldq)
   val pf_st = LSU.widthMap(memWidth)(w => dtlb.io.req(w).valid && dtlb.io.resp(w).pf.st && exe_tlb_uop(w).uses_stq)
   val ae_ld = LSU.widthMap(memWidth)(w => dtlb.io.req(w).valid && dtlb.io.resp(w).ae.ld && exe_tlb_uop(w).uses_ldq)
@@ -1132,7 +1132,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
   val ctrl_st_handle = Handle(stq_commit_e.bits.addr.bits)
   htlb.io.cmd.valid     := false.B
   htlb.io.cmd.bits.hid  := ctrl_st_handle.hid
-  htlb.io.cmd.bits.reg  := ctrl_st_handle.controlReg
+  htlb.io.cmd.bits.reg  := ctrl_st_handle.offset.offset >> log2Ceil(Handle.HANDLE_WIDTH_BYTES)
   htlb.io.cmd.bits.data := stq_commit_e.bits.data.bits
 
 
@@ -1806,9 +1806,8 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
                    !io.core.exception
   val ctrl_wb    = ctrl_live && !ctrl_resp.bits.mem && !dmem_resp_fired(0) && !wb_forward_valid(0)
   val ctrl_uop   = ctrl_resp.bits.uop
-  // A narrow control load gets the low bits of the register.
   val ctrl_data  = new freechips.rocketchip.rocket.LoadGen(ctrl_uop.mem_size, ctrl_uop.mem_signed,
-                     0.U(log2Ceil(coreDataBytes).W), ctrl_resp.bits.data, false.B, coreDataBytes).data
+                     ctrl_resp.bits.addr, ctrl_resp.bits.data, false.B, coreDataBytes).data
   when (ctrl_wb) {
     io.core.exe(0).iresp.valid     := ctrl_uop.dst_rtype === RT_FIX
     io.core.exe(0).fresp.valid     := ctrl_uop.dst_rtype === RT_FLT
@@ -1831,6 +1830,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
     when (exe_ctrl_take(w)) {
       ctrl_resp.valid     := !IsKilledByBranch(io.core.brupdate, exe_tlb_uop(w)) && !io.core.exception
       ctrl_resp.bits.uop  := UpdateBrMask(io.core.brupdate, exe_tlb_uop(w))
+      ctrl_resp.bits.addr := exe_htlb_vaddr(w)(log2Ceil(coreDataBytes)-1, 0)
       ctrl_resp.bits.data := htlb.io.ctrl(w).bits
       ctrl_resp.bits.mem  := true.B
     }

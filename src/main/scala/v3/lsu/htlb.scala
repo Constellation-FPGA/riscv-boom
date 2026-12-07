@@ -178,11 +178,14 @@ final class HTLBPerfIO()(implicit p: Parameters) extends BoomBundle()(p) {
  *
  * @param htwCfg The Handle Table Walker ([[HTWConfig]]) configuration.
  * @param htCacheCfg The Handle Table Cache ([[HTCacheConfig]]) configuration.
+ * @param hteTracerCfg The Handle Translation Tracer Queue ([[HTETracerConfig]])
+ *        configuration.
  */
 case class HTLBConfig(
   htwCfg: HTWConfig,
   htCacheCfg: HTCacheConfig,
   lgMaxSize: Int,
+  hteTracerCfg: HTETracerConfig,
 )
 
 /** Handle Translation Lookaside Buffer.
@@ -477,6 +480,18 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
    * A walk that starts in this cycle reads the HTE after all older stores are
    * done (the LSU waits for them), so its fill is current. */
   io.cmd.ready := htw.io.req.ready
+
+  val hidXlateTrace = Module(new HTETracer(cfg.hteTracerCfg))
+  /* We allow HIDs that experienced a fault during translation to be placed in
+   * the translation trace, because that does provide some information for NCW. */
+  hidXlateTrace.io.enq.valid := htw.io.fill.valid && htw.io.fill.bits.xlation.htrace
+  hidXlateTrace.io.enq.bits := htw.io.fill.bits.hid
+  /* The HTLB is ready to receive something from the queue only when a handle
+   * control instruction enters the HTLB. Otherwise, we are not ready, even if
+   * the tracing queue has a valid entry stored there. */
+  hidXlateTrace.io.deq.ready := io.req(0).bits.haddr.isControl()
+  require(memWidth == 1,
+    s"HID Tracing Queue only works with memWidth == 1, you have memWidth=$memWidth")
 
   io.perf.fill := htw.io.fill.valid && !htw.io.fill.bits.fault
 

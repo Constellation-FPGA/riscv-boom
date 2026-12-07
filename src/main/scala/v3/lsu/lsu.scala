@@ -834,6 +834,28 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
       htlb.io.req(w).valid && (htlb.io.resp(w).miss || !htlb.io.req(w).ready),
       false.B))
 
+  /* Handle control commands in the LSU (see HandleControl).
+   *
+   * A load command has no side effects, so it runs speculatively and
+   * completes in the address stage: the HTLB returns the result in the same
+   * cycle, ctrl_resp holds it, and writeback sets executed and succeeded in
+   * the LDQ entry. No later stage needs to know that the load was a control
+   * load. Its LDQ entry keeps addr.valid false, which removes it from the
+   * ordering searches, wakeup, retry and NACK paths. The LDQ thus has no
+   * control flag.
+   *
+   * A store command changes HTLB state, so it must not run on a wrong path:
+   * it runs at store commit. The address stage knows that the store is a
+   * command, but the commit happens many cycles later. stq.is_ctrl carries
+   * that decision. At commit, it sends the entry to the HTLB and not to the
+   * dcache, and it keeps the entry out of store-to-load forwarding.
+   *
+   * Ordering. A control load reads no memory and a control store writes no
+   * memory, so neither takes part in the memory ordering searches. A load
+   * command is not ordered against an older store command: a PROBE can run
+   * before an older INVALIDATE commits. Software puts a FENCE after the
+   * store command to order them. */
+
   /* Control loads. The HTLB serves a load from a control handle, so the load
    * uses neither the DTLB nor the dcache. ctrl_resp holds the result until the
    * writeback port is free. A control load that finds ctrl_resp full reports a
@@ -1227,8 +1249,10 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
     when (will_fire_load_incoming(w) || will_fire_load_retry(w))
     {
       val ldq_idx = Mux(will_fire_load_incoming(w), ldq_incoming_idx(w), ldq_retry_idx)
-      // A control load that ctrl_resp takes has no address: no search,
-      // wakeup or retry may use it. Writeback sets executed and succeeded.
+      // A control load that ctrl_resp takes is complete except for its
+      // writeback, so addr.valid stays false (see "Handle control commands in
+      // the LSU"). A control load that does not get ctrl_resp is an HTLB miss:
+      // addr.bits keeps the control handle, and the retry decodes it again.
       ldq(ldq_idx).bits.addr.valid          := !hf_ld(w) && !exe_ctrl_take(w)
       ldq(ldq_idx).bits.addr.bits           := Mux(exe_htlb_miss(w) || exe_ctrl_ld(w), exe_htlb_vaddr(w),
         Mux(exe_tlb_miss(w), exe_tlb_vaddr(w), exe_tlb_paddr(w)))
@@ -1246,6 +1270,10 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
       val stq_idx = Mux(will_fire_sta_incoming(w) || will_fire_stad_incoming(w),
         stq_incoming_idx(w), stq_retry_idx)
 
+      // A control store keeps the control handle in addr.bits: the commit
+      // takes the target HID and the command from it. It has no physical
+      // address. is_ctrl marks the entry for the commit and for the
+      // forwarding search (see "Handle control commands in the LSU").
       stq(stq_idx).bits.addr.valid := !(pf_st(w) || hf_st(w)) // Prevent AMOs from executing!
       stq(stq_idx).bits.addr.bits  := Mux(exe_htlb_miss(w) || exe_ctrl_st(w), exe_htlb_vaddr(w),
         Mux(exe_tlb_miss(w), exe_tlb_vaddr(w), exe_tlb_paddr(w)))

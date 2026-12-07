@@ -286,8 +286,6 @@ sealed abstract class HTLB(cfg: HTLBConfig)(implicit p: Parameters)
       command === HandleControl.CMD_INVALIDATE.U
   }
 
-  def cmdIs(command: Int): Bool = io.cmd.bits.command === command.U
-
   assert(implies(io.mem.req.valid,
                  (io.mem.req.bits.addr & ((1.U << io.mem.req.bits.size)) - 1.U) === 0.U),
     "[htlb] HellaCache request from HTLB is misaligned!")
@@ -625,7 +623,7 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
   // the HTE after all older stores are done (the LSU waits for them), so its
   // fill is current. An htInval invalidation in the same cycle goes first.
   io.cmd.ready := htw.io.req.ready && !inval_one
-  val cmd_inval = io.cmd.fire && cmdIs(HandleControl.CMD_INVALIDATE)
+  val cmd_inval = io.cmd.fire && io.cmd.bits.command === HandleControl.CMD_INVALIDATE.U
 
   cache.io.inval.valid := io.clear_htlb || inval_one || inval_all || cmd_inval
   cache.io.inval.bits.all := io.clear_htlb || inval_all

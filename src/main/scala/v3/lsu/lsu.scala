@@ -841,8 +841,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
    * signals come from the address bits only, not from the HTLB entries. */
   class CtrlResp extends Bundle {
     val uop  = new MicroOp
-    val addr = UInt(log2Ceil(coreDataBytes).W)
-    val data = UInt(xLen.W)
+    val data = UInt(xLen.W) // a control load is 64 bits: no byte select
     val mem  = Bool() // the load is in its mem cycle: too early to write back
   }
   val ctrl_resp = RegInit(0.U.asTypeOf(Valid(new CtrlResp)))
@@ -914,6 +913,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
     htlb.io.req(w).valid      := exe_is_handle(w)
     htlb.io.req(w).bits.haddr := Handle(exe_htlb_vaddr(w))
     htlb.io.req(w).bits.cmd   := exe_cmd(w)
+    htlb.io.req(w).bits.size  := exe_size(w)
     htlb.io.req(w).bits.passthrough := exe_htlb_passthr(w)
     if (boomParams.enableHandleTracing) {
       when (htlb.io.req(w).valid && !exe_htlb_passthr(w) && is_incoming(w)) {
@@ -1806,8 +1806,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
                    !io.core.exception
   val ctrl_wb    = ctrl_live && !ctrl_resp.bits.mem && !dmem_resp_fired(0) && !wb_forward_valid(0)
   val ctrl_uop   = ctrl_resp.bits.uop
-  val ctrl_data  = new freechips.rocketchip.rocket.LoadGen(ctrl_uop.mem_size, ctrl_uop.mem_signed,
-                     ctrl_resp.bits.addr, ctrl_resp.bits.data, false.B, coreDataBytes).data
+  val ctrl_data  = ctrl_resp.bits.data
   when (ctrl_wb) {
     io.core.exe(0).iresp.valid     := ctrl_uop.dst_rtype === RT_FIX
     io.core.exe(0).fresp.valid     := ctrl_uop.dst_rtype === RT_FLT
@@ -1830,7 +1829,6 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
     when (exe_ctrl_take(w)) {
       ctrl_resp.valid     := !IsKilledByBranch(io.core.brupdate, exe_tlb_uop(w)) && !io.core.exception
       ctrl_resp.bits.uop  := UpdateBrMask(io.core.brupdate, exe_tlb_uop(w))
-      ctrl_resp.bits.addr := exe_htlb_vaddr(w)(log2Ceil(coreDataBytes)-1, 0)
       ctrl_resp.bits.data := htlb.io.ctrl(w).bits
       ctrl_resp.bits.mem  := true.B
     }

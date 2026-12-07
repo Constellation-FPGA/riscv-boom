@@ -80,10 +80,16 @@ final class Handle extends Bundle {
   /** This handle's offset within the object pointed to by this handle. */
   def offset: HandleOffset = split()._3
 
-  /** The index of the handle control command that a control handle selects:
-   * the offset divided by 8. Only meaningful when [[isControl]] is true. See
-   * [[HandleControl]]. */
-  def controlCommand: UInt = offset.offset >> log2Ceil(Handle.HANDLE_WIDTH_BYTES)
+  /** The index of the handle control command that a control handle selects.
+   * Only meaningful when [[isControl]] is true. See [[HandleControl]]. */
+  def controlCommand: UInt = offset.offset >> HandleControl.COMMAND_SIZE
+
+  /** Return true.B if an access of SIZE (log2 of the bytes) to these bits is a
+   * control access: a control handle, an access of one whole command, and an
+   * offset at the start of a command. See [[HandleControl]]. */
+  def isControlAccess(size: UInt): Bool = isControl() &&
+    size === HandleControl.COMMAND_SIZE.U &&
+    offset.offset(HandleControl.COMMAND_SIZE - 1, 0) === 0.U
 
   /** Return true.B if this handle is within the bounds of the handle table,
     * based on the provided HTSIZE. Otherwise, return false.B. */
@@ -233,13 +239,19 @@ final object HandleException {
  * the command, and the offset field selects the command. Each command is
  * either a load or a store command.
  *
- * Command C is at byte offset C * 8, so a 64-bit access to it is 8-byte
- * aligned. Software can then use a plain 64-bit load or store through a C
- * pointer. A compiler that keeps accesses aligned (RISC-V GCC does by
- * default) splits an access with less alignment into narrow loads and
- * stores, and each of them is a separate control access. A load narrower
- * than 64 bits reads the bytes at its offset in the 64-bit result, as from
- * memory.
+ * Commands are indexed as memory-mapped I/O registers are: command C is a
+ * 64-bit register at byte offset C * 8. A control access is a 64-bit load or
+ * store at an offset that is a multiple of 8, and a command cannot be
+ * accessed in parts. Any other access to a control handle (narrower, or at
+ * another offset) is not a control access: the LSU handles it as a normal
+ * virtual address. The offset is a byte offset, not the command index itself
+ * as a CSR number is, so that every control access is naturally aligned.
+ * Software uses a plain 64-bit load or store through a C pointer:
+ *
+ * {{{
+ * uint64_t control_read(uint64_t hid, uint64_t command);
+ * void control_write(uint64_t hid, uint64_t command, uint64_t value);
+ * }}}
  *
  * The HTLB completes a load command without a memory access. It runs a store
  * command after the ROB commits the store and all older stores are done, so
@@ -248,6 +260,10 @@ final object HandleException {
  * them.
  */
 object HandleControl {
+  /** log2 of the size of a command in bytes. Command C is at byte offset
+   * C << COMMAND_SIZE. */
+  val COMMAND_SIZE: Int = 3
+
   /** Load. Returns MAGIC with the target HID in the low 32 bits. Software
    * uses it to test the control path. */
   val CMD_MAGIC_TEST: Int = 0

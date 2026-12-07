@@ -18,6 +18,8 @@ import boom.v3.common._
 class HTLBReq(implicit p: Parameters) extends BoomBundle()(p) {
   val haddr = new Handle()
   val cmd = Bits(rocket.M_SZ.W)
+  /** log2 of the access size in bytes. */
+  val size = UInt(2.W)
   /** Should this request "passthrough" the HTLB and just return?
    *
    * This is used for translation requests that go to the HTLB for addresses
@@ -203,13 +205,14 @@ sealed abstract class HTLB(cfg: HTLBConfig)(implicit p: Parameters)
     val clear_htlb = Input(Bool())
     /** The size of the handle table in memory in bytes. */
     val htSize = Input(UInt(xLen.W))
-    /** Results of load commands. Valid when [[HTLBReq.haddr]] is a control
-     * handle, [[HTLBReq.cmd]] is a read, and the command is a load command.
+    /** Results of load commands. Valid when the request is a control access
+     * (see [[HandleControl]]), [[HTLBReq.cmd]] is a read, and the command is
+     * a load command.
      * The bits are the 64-bit result. This ignores io.req.valid; the LSU
      * qualifies it with the load that fires. */
     val ctrl = Output(Vec(memWidth, Valid(UInt(xLen.W))))
-    /** True when [[HTLBReq.haddr]] is a control handle, [[HTLBReq.cmd]] is a
-     * plain store, and the command is a store command. */
+    /** True when the request is a control access (see [[HandleControl]]),
+     * [[HTLBReq.cmd]] is a plain store, and the command is a store command. */
     val ctrl_st = Output(Vec(memWidth, Bool()))
     /** Store commands from committed control stores. The HTLB finishes a
      * command in the cycle that it accepts it. */
@@ -265,20 +268,22 @@ sealed abstract class HTLB(cfg: HTLBConfig)(implicit p: Parameters)
 
   /* Handle control commands. The valid decode is parallel to the HTLB lookup
    * and does not read the entries. Only the probe data reads them, and the
-   * LSU puts that into a register. An unknown command is not valid, so the
-   * access goes on to the DTLB as a normal address. */
+   * LSU puts that into a register. An access that is not a control access,
+   * or has an unknown command, is not valid. The LSU then handles it as a
+   * normal virtual address: the DTLB translates it or raises a fault.
+   * TODO: Raise a handle fault for such an access to a control handle. */
   for (w <- 0 until memWidth) {
-    val haddr = io.req(w).bits.haddr
+    val haddr   = io.req(w).bits.haddr
     val command = haddr.controlCommand
     val magic   = HandleControl.MAGIC.U(xLen.W) | haddr.hid.id
+    val access  = io.htlb_enabled && haddr.isControlAccess(io.req(w).bits.size)
 
-    io.ctrl(w).valid := io.htlb_enabled && haddr.isControl() &&
-      io.req(w).bits.cmd === rocket.M_XRD &&
+    io.ctrl(w).valid := access && io.req(w).bits.cmd === rocket.M_XRD &&
       (command === HandleControl.CMD_MAGIC_TEST.U || command === HandleControl.CMD_PROBE.U)
     io.ctrl(w).bits  := Mux(command === HandleControl.CMD_PROBE.U, ctrl_probe(w), magic)
 
-    io.ctrl_st(w) := io.htlb_enabled && haddr.isControl() &&
-      io.req(w).bits.cmd === rocket.M_XWR && command === HandleControl.CMD_INVALIDATE.U
+    io.ctrl_st(w) := access && io.req(w).bits.cmd === rocket.M_XWR &&
+      command === HandleControl.CMD_INVALIDATE.U
   }
 
   def cmdIs(command: Int): Bool = io.cmd.bits.command === command.U

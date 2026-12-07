@@ -32,11 +32,12 @@ class HTLBReq(implicit p: Parameters) extends BoomBundle()(p) {
   val passthrough = Bool()
 }
 
-/** A command from a store to a control handle. See [[HandleControl]]. */
+/** A store command from a committed store to a control handle. See
+ * [[HandleControl]]. */
 class HTLBCmd(implicit p: Parameters) extends BoomBundle()(p) {
-  val hid  = new HID()
-  val reg  = UInt(Handle.HANDLE_OFFSET_BITS.W) // see [[Handle.controlReg]]
-  val data = UInt(xLen.W)
+  val hid     = new HID() // the target of the command
+  val command = UInt(Handle.HANDLE_OFFSET_BITS.W) // see [[Handle.controlCommand]]
+  val data    = UInt(xLen.W)
 }
 
 /** Exception types that the HTLB can raise for a handle fault.
@@ -202,16 +203,16 @@ sealed abstract class HTLB(cfg: HTLBConfig)(implicit p: Parameters)
     val clear_htlb = Input(Bool())
     /** The size of the handle table in memory in bytes. */
     val htSize = Input(UInt(xLen.W))
-    /** Control register reads. Valid when [[HTLBReq.haddr]] is a control
-     * handle, [[HTLBReq.cmd]] is a read, and the HTLB has the register. The
-     * bits are the full 64-bit register. This ignores io.req.valid; the LSU
+    /** Results of load commands. Valid when [[HTLBReq.haddr]] is a control
+     * handle, [[HTLBReq.cmd]] is a read, and the command is a load command.
+     * The bits are the 64-bit result. This ignores io.req.valid; the LSU
      * qualifies it with the load that fires. */
     val ctrl = Output(Vec(memWidth, Valid(UInt(xLen.W))))
     /** True when [[HTLBReq.haddr]] is a control handle, [[HTLBReq.cmd]] is a
-     * plain store, and the HTLB has a command for the register. */
+     * plain store, and the command is a store command. */
     val ctrl_st = Output(Vec(memWidth, Bool()))
-    /** Commands from committed control stores. The HTLB finishes a command in
-     * the cycle that it accepts it. */
+    /** Store commands from committed control stores. The HTLB finishes a
+     * command in the cycle that it accepts it. */
     val cmd = Flipped(Decoupled(new HTLBCmd))
   })
 
@@ -259,28 +260,28 @@ sealed abstract class HTLB(cfg: HTLBConfig)(implicit p: Parameters)
   }
 
   /** The entry for the request's HID: the object base on a hit, 0 on a miss.
-   * Each HTLB drives it for the REG_PROBE control load. */
+   * Each HTLB drives it for the CMD_PROBE command. */
   protected val ctrl_probe = Wire(Vec(memWidth, UInt(xLen.W)))
 
-  /* Control registers. The valid decode is parallel to the HTLB lookup and
-   * does not read the entries. Only the probe data reads them, and the LSU
-   * puts that into a register. An unknown register is not valid, so the
-   * access goes on to the DTLB and faults as before. */
+  /* Handle control commands. The valid decode is parallel to the HTLB lookup
+   * and does not read the entries. Only the probe data reads them, and the
+   * LSU puts that into a register. An unknown command is not valid, so the
+   * access goes on to the DTLB as a normal address. */
   for (w <- 0 until memWidth) {
     val haddr = io.req(w).bits.haddr
-    val reg   = haddr.controlReg
-    val magic = HandleControl.MAGIC.U(xLen.W) | haddr.hid.id
+    val command = haddr.controlCommand
+    val magic   = HandleControl.MAGIC.U(xLen.W) | haddr.hid.id
 
     io.ctrl(w).valid := io.htlb_enabled && haddr.isControl() &&
       io.req(w).bits.cmd === rocket.M_XRD &&
-      (reg === HandleControl.REG_MAGIC_TEST.U || reg === HandleControl.REG_PROBE.U)
-    io.ctrl(w).bits  := Mux(reg === HandleControl.REG_PROBE.U, ctrl_probe(w), magic)
+      (command === HandleControl.CMD_MAGIC_TEST.U || command === HandleControl.CMD_PROBE.U)
+    io.ctrl(w).bits  := Mux(command === HandleControl.CMD_PROBE.U, ctrl_probe(w), magic)
 
     io.ctrl_st(w) := io.htlb_enabled && haddr.isControl() &&
-      io.req(w).bits.cmd === rocket.M_XWR && reg === HandleControl.REG_INVALIDATE.U
+      io.req(w).bits.cmd === rocket.M_XWR && command === HandleControl.CMD_INVALIDATE.U
   }
 
-  def cmdIs(reg: Int): Bool = io.cmd.bits.reg === reg.U
+  def cmdIs(command: Int): Bool = io.cmd.bits.command === command.U
 
   assert(implies(io.mem.req.valid,
                  (io.mem.req.bits.addr & ((1.U << io.mem.req.bits.size)) - 1.U) === 0.U),
@@ -474,7 +475,7 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
     cache.io.lookup(w).hid.bits  := hids(w)
   }
 
-  // REG_PROBE: the same lookup, without the passthrough mask.
+  // CMD_PROBE: the same lookup, without the passthrough mask.
   for (w <- 0 until memWidth) {
     cache.io.probe(w).hid := hids(w)
     ctrl_probe(w) := Mux(cache.io.probe(w).hit, cache.io.probe(w).data.addr.pad(xLen), 0.U)
@@ -619,7 +620,7 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
   // the HTE after all older stores are done (the LSU waits for them), so its
   // fill is current. An htInval invalidation in the same cycle goes first.
   io.cmd.ready := htw.io.req.ready && !inval_one
-  val cmd_inval = io.cmd.fire && cmdIs(HandleControl.REG_INVALIDATE)
+  val cmd_inval = io.cmd.fire && cmdIs(HandleControl.CMD_INVALIDATE)
 
   cache.io.inval.valid := io.clear_htlb || inval_one || inval_all || cmd_inval
   cache.io.inval.bits.all := io.clear_htlb || inval_all

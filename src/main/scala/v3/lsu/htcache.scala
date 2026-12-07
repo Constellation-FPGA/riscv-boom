@@ -56,7 +56,7 @@ final class HTCacheIO(cfg: HTCacheConfig)(implicit p: Parameters)
     // FIXME: Should way & data become a bundle and be "hidden" inside a Valid?
   }
 
-  /** A lookup with no side effects, for the REG_PROBE control load. */
+  /** A lookup with no side effects, for the CMD_PROBE command. */
   final class HTCacheProbe extends Bundle {
     /** The HID to look for. */
     val hid = Input(new HID())

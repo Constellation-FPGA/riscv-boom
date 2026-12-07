@@ -80,10 +80,10 @@ final class Handle extends Bundle {
   /** This handle's offset within the object pointed to by this handle. */
   def offset: HandleOffset = split()._3
 
-  /** The HTLB control register that a control handle selects: the offset
-   * divided by 8. Only meaningful when [[isControl]] is true. See
+  /** The index of the handle control command that a control handle selects:
+   * the offset divided by 8. Only meaningful when [[isControl]] is true. See
    * [[HandleControl]]. */
-  def controlReg: UInt = offset.offset >> log2Ceil(Handle.HANDLE_WIDTH_BYTES)
+  def controlCommand: UInt = offset.offset >> log2Ceil(Handle.HANDLE_WIDTH_BYTES)
 
   /** Return true.B if this handle is within the bounds of the handle table,
     * based on the provided HTSIZE. Otherwise, return false.B. */
@@ -152,8 +152,9 @@ object Handle {
 
   /** Return true.B if ADDR has the control handle pattern (top bits 11).
     *
-    * A control handle has the same fields as a handle. The offset field
-    * selects an HTLB control register (see [[Handle.controlReg]]).
+    * A control handle has the same fields as a handle. The HID field is the
+    * target of a handle control command, and the offset field selects the
+    * command (see [[Handle.controlCommand]]).
     * This is only meaningful in U-mode with the HTLB on. Elsewhere, top
     * bits 11 are a normal (supervisor) virtual address.
     */
@@ -227,32 +228,37 @@ final object HandleException {
   }
 }
 
-/** HTLB control registers. A load from a control handle reads register
- * (offset / 8). The HTLB completes the load without a memory access.
+/** Handle control commands. A load or store to a control handle performs a
+ * command on the HTLB. The HID field of the control handle is the target of
+ * the command, and the offset field selects the command. Each command is
+ * either a load or a store command.
  *
- * Register R is at byte offset R * 8, so a 64-bit access to it is 8-byte
+ * Command C is at byte offset C * 8, so a 64-bit access to it is 8-byte
  * aligned. Software can then use a plain 64-bit load or store through a C
  * pointer. A compiler that keeps accesses aligned (RISC-V GCC does by
  * default) splits an access with less alignment into narrow loads and
  * stores, and each of them is a separate control access. A load narrower
- * than 64 bits reads the bytes at its offset in the register, as from
+ * than 64 bits reads the bytes at its offset in the 64-bit result, as from
  * memory.
  *
- * A store to a control handle runs a command. The HTLB runs it after the
- * ROB commits the store and all older stores are done, so a command never
- * runs on a wrong path. Younger instructions can still see the old HTLB
- * state: software puts a FENCE after the store to order them.
+ * The HTLB completes a load command without a memory access. It runs a store
+ * command after the ROB commits the store and all older stores are done, so
+ * a store command never runs on a wrong path. Younger instructions can still
+ * see the old HTLB state: software puts a FENCE after the store to order
+ * them.
  */
 object HandleControl {
-  /** Test register. A read returns MAGIC with the HID in the low 32 bits. */
-  val REG_MAGIC_TEST: Int = 0
+  /** Load. Returns MAGIC with the target HID in the low 32 bits. Software
+   * uses it to test the control path. */
+  val CMD_MAGIC_TEST: Int = 0
   val MAGIC: BigInt = BigInt("79756b6f00000000", 16) // "yuko" in the high word
 
-  /** Store only. Invalidates the HTLB entry of the HID. The data is ignored. */
-  val REG_INVALIDATE: Int = 1
+  /** Store. Invalidates the HTLB entry of the target HID. The store data is
+   * ignored. */
+  val CMD_INVALIDATE: Int = 1
 
-  /** Load only. Returns the object base in the HTLB entry of the HID, or 0
+  /** Load. Returns the object base in the HTLB entry of the target HID, or 0
    * if the HTLB has no entry for it or the entry is a handle fault. The load
    * does not start a walk. */
-  val REG_PROBE: Int = 2
+  val CMD_PROBE: Int = 2
 }

@@ -1130,10 +1130,10 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
   val s0_executing_loads = WireInit(VecInit((0 until numLdqEntries).map(x=>false.B)))
 
   val ctrl_st_handle = Handle(stq_commit_e.bits.addr.bits)
-  htlb.io.cmd.valid     := false.B
-  htlb.io.cmd.bits.hid  := ctrl_st_handle.hid
-  htlb.io.cmd.bits.reg  := ctrl_st_handle.controlReg
-  htlb.io.cmd.bits.data := stq_commit_e.bits.data.bits
+  htlb.io.cmd.valid        := false.B
+  htlb.io.cmd.bits.hid     := ctrl_st_handle.hid
+  htlb.io.cmd.bits.command := ctrl_st_handle.controlCommand
+  htlb.io.cmd.bits.data    := stq_commit_e.bits.data.bits
 
 
   for (w <- 0 until memWidth) {

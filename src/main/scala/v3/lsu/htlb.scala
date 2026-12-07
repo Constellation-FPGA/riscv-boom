@@ -452,6 +452,13 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
   io.miss_rdy := htw.io.req.ready
   cache.io.fill := htw.io.fill
 
+  /* Connect the command queue to the HTW's readiness.
+   * A walk in-progress reads the HTE before the command and fills after it, so
+   * wait for the HTW to be ready: then the walk's entry is invalidated too.
+   * A walk that starts in this cycle reads the HTE after all older stores are
+   * done (the LSU waits for them), so its fill is current. */
+  io.cmd.ready := htw.io.req.ready
+
   io.perf.fill := htw.io.fill.valid && !htw.io.fill.bits.fault
 
   val hids = LSU.widthMap(memWidth)(w => io.req(w).bits.haddr.hid)
@@ -597,6 +604,8 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
   htw.io.req.bits  := walk_hid
   htw.io.htw_enabled := io.htlb_enabled
 
+  val cmd_inval = io.cmd.fire && io.cmd.bits.command === HandleControl.CMD_INVALIDATE
+
   /* It does not make sense for the HTW to have a way to invalidate a single
    * HID. The HTW (as it currently stands) has an HT0->HT1 cache inside of it
    * and does NOT cache HIDs. So there is no single HID to invalidate in the
@@ -606,14 +615,6 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
   htw.io.inval.valid := io.clear_htlb
   htw.io.inval.bits.all := io.clear_htlb
   htw.io.inval.bits.hid := DontCare // HTW does not cache HIDs
-
-  // Control store commands. A walk in progress reads the HTE before the
-  // command and fills after it, so wait for the HTW to be ready: then the
-  // walk's entry is invalidated too. A walk that starts in this cycle reads
-  // the HTE after all older stores are done (the LSU waits for them), so its
-  // fill is current.
-  io.cmd.ready := htw.io.req.ready
-  val cmd_inval = io.cmd.fire && io.cmd.bits.command === HandleControl.CMD_INVALIDATE
 
   cache.io.inval.valid := io.clear_htlb || cmd_inval
   cache.io.inval.bits.all := io.clear_htlb

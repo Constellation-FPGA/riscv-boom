@@ -284,11 +284,16 @@ object HandleControl extends ChiselEnum {
   require(CMD_SIZE + COMMAND_SHIFT == Handle.HANDLE_OFFSET_BITS,
     s"Handle Control Commands must fit inside handle offset bits, $Handle.HANDLE_OFFSET_BITS")
 
-  /** Load. Returns MAGIC with the target HID in the low 32 bits. Software
-   * uses it to test the control path. A read returns MAGIC with the HID in the
-   * low 32 bits. */
+  /** Command for software to test the control path. Should invoke
+   * [[HandleControl.testPattern]]. */
   val CMD_MAGIC_TEST = Value(0.U(CMD_SIZE.W))
-  val MAGIC: BigInt = BigInt("79756b6f00000000", 16) // "yuko" in the high word
+
+  /* NOTE: We rely on TEST_PATTERN being 64-bits wide! Be careful of changing it! */
+  private val TEST_PATTERN: BigInt = BigInt("79756b6f00000000", 16) // "yuko" in the high word
+
+  /** Generate & return the [[TEST_PATTERN]] for HID. The HID is inserted in
+   * the bottom 32 bits.  */
+  def testPattern(hid: HID)(implicit p: Parameters): Bits = TEST_PATTERN.U | hid.id
 
   /** Store. Invalidates the HTLB entry of the target HID. The store data is
    * ignored. */

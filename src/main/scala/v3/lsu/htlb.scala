@@ -272,7 +272,7 @@ sealed abstract class HTLB(cfg: HTLBConfig)(implicit p: Parameters)
     * the abstract HTLB and EVERY incoming handle translation request goes
     * through this code, including non-handle control operations. */
     val command = haddr.controlCommandUnsafe()
-    val magic   = HandleControl.MAGIC.U(xLen.W) | haddr.hid.id
+    val magic   = HandleControl.testPattern(haddr.hid)
     val access  = io.htlb_enabled && haddr.isControlAccess(io.req(w).bits.size)
 
     io.ctrl(w).valid := access && io.req(w).bits.cmd === rocket.M_XRD &&

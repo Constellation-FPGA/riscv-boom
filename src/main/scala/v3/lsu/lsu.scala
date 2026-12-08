@@ -876,7 +876,15 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
      * the TLB.
      * If one slips through somehow, the 64 bits of the handle will be truncated
      * down to a width of vaddrBitsExtended, which could hit a real mapping or
-     * start a page walk. No matter what, that's a bad time. */
+     * start a page walk. No matter what, that's a bad time.
+     *
+     * Additionally, Yukon introduced "handle control instructions/commands",
+     * which are ways a user program can slightly control the HTLB. These reuse
+     * load/store instructions for scheduling simplicity within the core's
+     * memory issuing & dispatching setup. They do NOT contain virtual addresses
+     * and definitely do not contain information to store back to memory. We
+     * must prevent these from going through the DTLB, the same as Alaska's
+     * handles. */
     dtlb.io.req(w).valid            := exe_tlb_valid(w) && !exe_htlb_miss(w) && !exe_ctrl_ld(w) && !exe_ctrl_st(w)
     dtlb.io.req(w).bits.vaddr       := exe_tlb_vaddr(w)
     dtlb.io.req(w).bits.size        := exe_size(w)

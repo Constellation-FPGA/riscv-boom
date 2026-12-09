@@ -608,9 +608,10 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
     io.ctrl(w).valid := access && rocket.isRead(io.req(w).bits.cmd) &&
       HandleControl.isReadCmd(command)
 
-    io.ctrl(w).bits  := Mux(
-      (command === HandleControl.CMD_PROBE) && cache.io.resp(w).valid,
-      cache.io.resp(w).bits.data.addr.pad(xLen),
+    io.ctrl(w).bits  := Mux(command === HandleControl.CMD_PROBE,
+      Mux(cache.io.resp(w).valid,
+        cache.io.resp(w).bits.data.addr.pad(xLen),
+        0.U(xLen.W)),
       HandleControl.testPattern(haddr.hid)
     )
 

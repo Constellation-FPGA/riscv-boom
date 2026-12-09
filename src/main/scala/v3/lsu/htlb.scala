@@ -657,6 +657,11 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
           cache.io.resp(w).bits.data.addr.pad(xLen),
           0.U(xLen.W))
       }
+      is (HandleControl.CMD_DEQUEUE) {
+        io.ctrl(w).bits := Mux(hidXlateTrace.io.deq.valid,
+          hidXlateTrace.io.deq.bits.id,
+          0.U(xLen.W))
+      }
     }
 
     io.ctrl_st(w) := access && HandleControl.isWriteCmd(command)

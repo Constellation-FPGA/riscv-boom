@@ -636,12 +636,17 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
     io.ctrl(w).valid := access && rocket.isRead(io.req(w).bits.cmd) &&
       HandleControl.isReadCmd(command)
 
-    io.ctrl(w).bits  := Mux(command === HandleControl.CMD_PROBE,
-      Mux(cache.io.resp(w).valid,
-        cache.io.resp(w).bits.data.addr.pad(xLen),
-        0.U(xLen.W)),
-      HandleControl.testPattern(haddr.hid)
-    )
+    /* By default we would return the test pattern. But according to Chisel's
+     * last-connection semantics, the supported commands below will return the
+     * default value. */
+    io.ctrl(w).bits := HandleControl.testPattern(haddr.hid)
+    switch (command) {
+      is (HandleControl.CMD_PROBE) {
+        io.ctrl(w).bits := Mux(cache.io.resp(w).valid,
+          cache.io.resp(w).bits.data.addr.pad(xLen),
+          0.U(xLen.W))
+      }
+    }
 
     io.ctrl_st(w) := access && rocket.isWrite(io.req(w).bits.cmd) &&
       HandleControl.isWriteCmd(command)

@@ -80,16 +80,15 @@ final class HTCacheIO(cfg: HTCacheConfig)(implicit p: Parameters)
 final class HTCache(cfg: HTCacheConfig)(implicit p: Parameters)
   extends BoomModule()(p) {
 
-  private final class HTCacheEntry extends HTE {
+  private final class HTCacheEntry(implicit p: Parameters)
+    extends BoomBundle()(p) {
+    val hte = new HTE()
     val fault = Bool()
   }
   private object HTCacheEntry {
     def apply(hte: HTE, fault: Bool) = {
       val e = Wire(new HTCacheEntry)
-      e.invalid := hte.invalid
-      e.no_read := hte.no_read
-      e.no_write := hte.no_write
-      e.addr  := hte.addr
+      e.hte := hte
       e.fault := fault
       e
     }
@@ -180,7 +179,7 @@ final class HTCache(cfg: HTCacheConfig)(implicit p: Parameters)
     val this_lane_hit = real_hits(w).asUInt.orR
     io.resp(w).valid  := this_lane_hit
     io.resp(w).bits.way  := hit_way(w)
-    io.resp(w).bits.data := entries(lookup_hid_set(w))(hit_way(w)).data
+    io.resp(w).bits.data := entries(lookup_hid_set(w))(hit_way(w)).data.hte
     io.resp(w).bits.handle_fault := entries(lookup_hid_set(w))(hit_way(w)).data.fault
 
     /* Mark an entry in the handle cached as "used" when there was a request

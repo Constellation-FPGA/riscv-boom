@@ -193,6 +193,12 @@ class LDQEntry(implicit p: Parameters) extends BoomBundle()(p)
 
   val debug_wb_data       = UInt(xLen.W)
   val is_handle           = Bool()
+  /** Is this load operation a handle control instruction? If true.B, then the
+   * HTLB receives the load and returns something.
+   *
+   * TODO: Load queue entry's is_ctrl flag is unused within the LSU and its
+   * implications are unused within the HTLB. */
+  val is_ctrl             = Bool()
 }
 
 class STQEntry(implicit p: Parameters) extends BoomBundle()(p)
@@ -367,6 +373,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
       ldq(ld_enq_idx).bits.order_fail      := false.B
       ldq(ld_enq_idx).bits.observed        := false.B
       ldq(ld_enq_idx).bits.forward_std_val := false.B
+      stq(st_enq_idx).bits.is_ctrl         := false.B
 
       assert (ld_enq_idx === io.core.dis_uops(w).bits.ldq_idx, "[lsu] mismatch enq load tag.")
       assert (!ldq(ld_enq_idx).valid, "[lsu] Enqueuing uop is overwriting ldq entries")
@@ -1270,6 +1277,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
       ldq(ldq_idx).bits.addr_is_virtual     := exe_tlb_miss(w)
       ldq(ldq_idx).bits.addr_is_uncacheable := exe_tlb_uncacheable(w) && !exe_tlb_miss(w) && !exe_ctrl_ld(w)
       ldq(ldq_idx).bits.is_handle           := exe_is_handle(w)
+      ldq(ldq_idx).bits.is_ctrl             := exe_ctrl_ld(w)
 
       assert(!(will_fire_load_incoming(w) && ldq_incoming_e(w).bits.addr.valid),
         "[lsu] Incoming load is overwriting a valid address")

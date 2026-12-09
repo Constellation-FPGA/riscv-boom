@@ -15,9 +15,17 @@ import boom.v3.common._
  * Requires the "handle address" to operate on and the command (CMD) that will
  * be performed.
  */
-class HTLBReq(implicit p: Parameters) extends BoomBundle()(p) {
+class HTLBReq(lgMaxSize: Int)(implicit p: Parameters) extends BoomBundle()(p) {
+  /** The address to perform handle translation on.
+   *
+   * If this is a HANDLE CONTROL "handle", then no [[HTLBResp]] will be
+   * generated and output will instead be generated on the [[HTLB.io.ctrl]] and
+   * [[HTLB.io.ctrl_st]] lines. */
   val haddr = new Handle()
+  /** The memory operation to perform. Read/write. */
   val cmd = Bits(rocket.M_SZ.W)
+  /** The size/width of the requested load/store operation. */
+  val size = UInt(log2Ceil(lgMaxSize + 1).W)
   /** Should this request "passthrough" the HTLB and just return?
    *
    * This is used for translation requests that go to the HTLB for addresses
@@ -30,6 +38,17 @@ class HTLBReq(implicit p: Parameters) extends BoomBundle()(p) {
    * [[HTLBResp.addr]] is the given address converted to a virtual address.
    * */
   val passthrough = Bool()
+}
+
+/** A store command from a committed store to a control handle. See
+ * [[HandleControl]]. */
+class HTLBCmd(implicit p: Parameters) extends BoomBundle()(p) {
+  /** The target HID for the command to operate on/against. */
+  val hid     = new HID()
+  /** The command to perform. */
+  val command = HandleControl()
+  /** Data required to complete the requested command. */
+  val data    = UInt(xLen.W)
 }
 
 /** Exception types that the HTLB can raise for a handle fault.
@@ -154,6 +173,7 @@ final class HTLBPerfIO()(implicit p: Parameters) extends BoomBundle()(p) {
 case class HTLBConfig(
   htwCfg: HTWConfig,
   htCacheCfg: HTCacheConfig,
+  lgMaxSize: Int,
 )
 
 /** Handle Translation Lookaside Buffer.
@@ -172,7 +192,7 @@ case class HTLBConfig(
 sealed abstract class HTLB(cfg: HTLBConfig)(implicit p: Parameters)
   extends BoomModule()(p) {
   val io = IO(new Bundle {
-    val req = Flipped(Vec(memWidth, Decoupled(new HTLBReq)))
+    val req = Flipped(Vec(memWidth, Decoupled(new HTLBReq(cfg.lgMaxSize))))
     val resp = Vec(memWidth, new HTLBResp)
     val mem = new HellaCacheIO
     val kill = Input(Bool())
@@ -185,16 +205,22 @@ sealed abstract class HTLB(cfg: HTLBConfig)(implicit p: Parameters)
     val perf = Output(new HTLBPerfIO)
     /** The base address of the Handle Table in memory. */
     val htBase = Input(UInt(xLen.W))
-    /** The base address where HTLB dumps should be placed in memory. */
-    val htDump = Input(UInt(maxSVAddrBits.W))
-    /** Handle to be invalidated in the HTLB. */
-    val htInval = Input(new HID())
-    /** Feedback to handle invalidation CSR that invalidation is complete. */
-    val htInvald = Output(Bool())
     /** Raise to true.B to completely empty/clear out the HTLB. */
     val clear_htlb = Input(Bool())
     /** The size of the handle table in memory in bytes. */
     val htSize = Input(UInt(xLen.W))
+    /** Results of load commands. Valid when the request is a control access
+     * (see [[HandleControl]]), [[HTLBReq.cmd]] is a read, and the command is
+     * a load command.
+     * The bits are the 64-bit result. This ignores io.req.valid; the LSU
+     * qualifies it with the load that fires. */
+    val ctrl = Output(Vec(memWidth, Valid(UInt(xLen.W))))
+    /** True when the request is a control access (see [[HandleControl]]),
+     * [[HTLBReq.cmd]] is a plain store, and the command is a store command. */
+    val ctrl_st = Output(Vec(memWidth, Bool()))
+    /** Store commands from committed control stores. The HTLB finishes a
+     * command in the cycle that it accepts it. */
+    val cmd = Flipped(Decoupled(new HTLBCmd))
   })
 
   /** Convert a handle to a virtual address.
@@ -215,10 +241,6 @@ sealed abstract class HTLB(cfg: HTLBConfig)(implicit p: Parameters)
     io.htlb_enabled && io.req(w).valid && io.req(w).bits.haddr.isHandle() && !io.req(w).bits.passthrough
   })
 
-  // These are bit patterns, not UInts, but this is the easiest way to make
-  // the type system happy right now.
-  private val HANDLE_FAULT_LD = "b00".U
-  private val HANDLE_FAULT_ST = "b01".U
   protected def handle_fault_haddr_resp(handle: Handle, cmd: UInt) = {
     require(cmd.getWidth == rocket.M_SZ,
       "Memory command is wrong width to build handle fault response addr for xTVAL CSR")
@@ -249,7 +271,7 @@ sealed abstract class HTLB(cfg: HTLBConfig)(implicit p: Parameters)
     /* If the HTLB is on and we get a valid request, check that the requests
      * fields are sane. */
     assert(implies(io.htlb_enabled && io.req(w).valid,
-                   implies(!io.req(w).bits.haddr.isHandle(),
+                   implies(!(io.req(w).bits.haddr.isHandle() || io.req(w).bits.haddr.isControl()),
                            io.req(w).bits.passthrough)),
       cf"[htlb] Handle translation request for non-handle address ${io.req(w).bits.haddr} must be marked as passthrough")
   }
@@ -258,13 +280,38 @@ sealed abstract class HTLB(cfg: HTLBConfig)(implicit p: Parameters)
   for (w <- 0 until memWidth) {
     /* A handle translation request for something that does not "look like" a
      * handle or is marked as passthrough must NEVER miss. */
-    assert(implies(!resp_for_handle(w), !io.resp(w).miss),
+    assert(implies(!resp_for_handle(w) && !io.req(w).bits.haddr.isControl(),
+                   !io.resp(w).miss),
       "[htlb] Non-handle request must response as a \"miss\"")
 
     /* Only translation requests for handles can produce handle faults. */
-    assert(implies(!resp_for_handle(w),
+    assert(implies(!resp_for_handle(w) && !io.req(w).bits.haddr.isControl(),
                    !io.resp(w).handle_fault.ld && !io.resp(w).handle_fault.st),
       "[htlb] Only translations requests for handles can produce handle faults")
+  }
+
+  /* Requirements on HTLB control handle outputs.
+   * Handle control commands. The valid decode is parallel to the HTLB lookup
+   * and does not read the entries. Only the probe data reads them, and the
+   * LSU puts that into a register. An access that is not a control access,
+   * or has an unknown command, is not valid. The LSU then handles it as a
+   * normal virtual address: the DTLB translates it or raises a fault.
+   *
+   * TODO: Raise a handle fault for such an access to a control handle. */
+  for (w <- 0 until memWidth) {
+   /* NOTE: We must use the unsafe accessor here because this block is inside
+    * the abstract HTLB and EVERY incoming handle translation request goes
+    * through this code, including non-handle control operations. */
+    val (command, cmd_valid) = io.req(w).bits.haddr.controlCommand()
+    val access  = io.htlb_enabled && io.req(w).valid &&
+      !io.req(w).bits.passthrough &&
+      io.req(w).bits.haddr.isControl() && cmd_valid
+
+    // FIXME: Re-enable this assertion!
+    // assert(access &&
+    //        ((rocket.isRead(io.req(w).bits.cmd) && HandleControl.isReadCmd(command)) ||
+    //         (rocket.isWrite(io.req(w).bits.cmd) && HandleControl.isWriteCmd(command))),
+    //   "[HTLB] Probe command mismatch, load for write cmd or store for read cmd")
   }
 }
 
@@ -307,7 +354,7 @@ final class FaultingHTLB(cfg: HTLBConfig)(implicit p: Parameters)
   io.mem.uncached_resp.foreach(_.ready := true.B)
 
   io.miss_rdy := true.B
-  io.htInvald := false.B
+  io.cmd.ready := true.B
 
   io.perf.walk_start := false.B
   io.perf.walk_lane  := 0.U
@@ -355,6 +402,14 @@ final class FaultingHTLB(cfg: HTLBConfig)(implicit p: Parameters)
      * that you can write to that you cannot read from? */
     io.resp(w).handle_fault.ld := resp_for_handle(w) && cmd_read  && (!present || !r_perm)
     io.resp(w).handle_fault.st := resp_for_handle(w) && cmd_write && (!present || !w_perm)
+
+    /* The faulting HTLB does not have a way to execute handle control commands.
+     * There is no cache to probe or invalidate. This HTLB is only intended to
+     * serve as a way to always generate a handle fault, regardless of the
+     * operation. */
+    io.ctrl(w).valid := false.B
+    io.ctrl(w).bits := 0.U
+    io.ctrl_st(w) := false.B
   }
 }
 
@@ -406,6 +461,13 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
   io.miss_rdy := htw.io.req.ready
   cache.io.fill := htw.io.fill
 
+  /* Connect the command queue to the HTW's readiness.
+   * A walk in-progress reads the HTE before the command and fills after it, so
+   * wait for the HTW to be ready: then the walk's entry is invalidated too.
+   * A walk that starts in this cycle reads the HTE after all older stores are
+   * done (the LSU waits for them), so its fill is current. */
+  io.cmd.ready := htw.io.req.ready
+
   io.perf.fill := htw.io.fill.valid && !htw.io.fill.bits.fault
 
   val hids = LSU.widthMap(memWidth)(w => io.req(w).bits.haddr.hid)
@@ -422,12 +484,13 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
   * Remember that the HTCache "hits" for handle faults too! So we must
   * distinguish between lookup hits from actual misses and handle faults. */
   val htlb_miss = LSU.widthMap(memWidth)(w => {
-    io.req(w).valid && !io.req(w).bits.passthrough && !cache.io.lookup(w).hit
+    io.req(w).valid && !io.req(w).bits.passthrough && !cache.io.resp(w).valid
   })
 
   for (w <- 0 until memWidth) {
-    cache.io.lookup(w).hid.valid := io.req(w).valid && !io.req(w).bits.passthrough
-    cache.io.lookup(w).hid.bits  := hids(w)
+    cache.io.req(w).valid := io.req(w).valid && !io.req(w).bits.passthrough
+    cache.io.req(w).bits.hid  := hids(w)
+    cache.io.req(w).bits.probe := io.req(w).bits.haddr.controlCommandUnsafe() === HandleControl.CMD_PROBE
   }
 
   // Walker arbitration: the lowest lane that misses starts the walk. A miss on
@@ -442,11 +505,11 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
   midas.targetutils.PerfCounter(PopCount(lane_miss), "htlb_miss", "htlb_miss")
   midas.targetutils.PerfCounter(PopCount(
     LSU.widthMap(memWidth)(w => {
-      io.req(w).fire && !io.req(w).bits.passthrough && cache.io.lookup(w).hit && cache.io.lookup(w).handle_fault
+      io.req(w).fire && !io.req(w).bits.passthrough && cache.io.resp(w).valid && cache.io.resp(w).bits.handle_fault
   })), "htlb_fault_hit", "htlb_fault_hit")
   midas.targetutils.PerfCounter(PopCount(
     LSU.widthMap(memWidth)(w => {
-      io.req(w).fire && !io.req(w).bits.passthrough && cache.io.lookup(w).hit && !cache.io.lookup(w).handle_fault
+      io.req(w).fire && !io.req(w).bits.passthrough && cache.io.resp(w).valid && !cache.io.resp(w).bits.handle_fault
   })), "htlb_good_hit", "htlb_good_hit")
   midas.targetutils.PerfCounter(any_miss && htw.io.perf.ht0_cache_hit, "htlb_ht0_hit", "htlb_ht0_hit")
 
@@ -458,18 +521,18 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
 
   for (w <- 0 until memWidth) {
     // Did the HTCache produce a hit for a handle (real or fault)
-    val handleHit = resp_for_handle(w) && cache.io.lookup(w).hit
-    val hte: HTE = cache.io.lookup(w).data
+    val handleHit = resp_for_handle(w) && cache.io.resp(w).valid
+    val hte: HTE = cache.io.resp(w).bits.data
 
     /* Determine the kind of handle fault that this should be, based on the
      * operation that was requested and the current set of "permission" bits
      * set on the HTE. */
 
     // This was a fault in translation (HTW had problems).
-    val xlationFault = handleHit && cache.io.lookup(w).handle_fault
+    val xlationFault = handleHit && cache.io.resp(w).bits.handle_fault
 
     // HTE fields are only meaningful for translations without faults.
-    val xlationGood = handleHit && !cache.io.lookup(w).handle_fault
+    val xlationGood = handleHit && !cache.io.resp(w).bits.handle_fault
 
     /* An "immediate handle fault" is a construct that NCW requested. The idea
      * is that ANY operation on these HTEs will IMMEDIATELY cause a handle
@@ -538,20 +601,41 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
     )
   }
 
+  /* Respond to handle control instructions. */
+  for (w <- 0 until memWidth) {
+    val haddr   = io.req(w).bits.haddr
+    /* NOTE: We must use the unsafe accessor here because this block is inside
+    * the abstract HTLB and EVERY incoming handle translation request goes
+    * through this code, including non-handle control operations. */
+    val command = haddr.controlCommandUnsafe()
+
+    /* Is this lane currently handling a handle control load/store? */
+    val access  = io.htlb_enabled && io.req(w).valid &&
+      haddr.isControlAccess(io.req(w).bits.size) &&
+      !io.req(w).bits.passthrough
+
+    io.ctrl(w).valid := access && rocket.isRead(io.req(w).bits.cmd) &&
+      HandleControl.isReadCmd(command)
+
+    io.ctrl(w).bits  := Mux(command === HandleControl.CMD_PROBE,
+      Mux(cache.io.resp(w).valid,
+        cache.io.resp(w).bits.data.addr.pad(xLen),
+        0.U(xLen.W)),
+      HandleControl.testPattern(haddr.hid)
+    )
+
+    io.ctrl_st(w) := access && rocket.isWrite(io.req(w).bits.cmd) &&
+      HandleControl.isWriteCmd(command)
+  }
+
   // Invalidation
 
-  // htInval is a CSR that software writes to request an invalidation.
-  // The CSR clears itself when htInvald asserts, so we don't need pulse logic.
-  val inval_one = htw.io.req.ready && !io.htInval.hidZero()
-  val inval_all = inval_one && io.htInval === HID(Fill(Handle.HANDLE_ID_BITS, 1.B))
-  // TODO: Re-add this assertion and make it work!
-  // assert(!(inval_one && inval_all),
-  //   "[yukonhtlb] Cannot invalidate a single handle and all handles at same time")
-
   // Prioritize invalidation over handling a miss.
-  htw.io.req.valid := any_miss && !inval_one
+  htw.io.req.valid := any_miss
   htw.io.req.bits  := walk_hid
   htw.io.htw_enabled := io.htlb_enabled
+
+  val cmd_inval = io.cmd.fire && io.cmd.bits.command === HandleControl.CMD_INVALIDATE
 
   /* It does not make sense for the HTW to have a way to invalidate a single
    * HID. The HTW (as it currently stands) has an HT0->HT1 cache inside of it
@@ -559,15 +643,17 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
    * HTW. However, if an "invalidate all HIDs" is requested, it makes sense to
    * invalidate all HT0->HT1 mappings as well, because that is a fairly
    * "destructive" operation overall. */
-  htw.io.inval.valid := io.clear_htlb || inval_all
-  htw.io.inval.bits.all := io.clear_htlb || inval_all
+  htw.io.inval.valid := io.clear_htlb
+  htw.io.inval.bits.all := io.clear_htlb
   htw.io.inval.bits.hid := DontCare // HTW does not cache HIDs
 
-  cache.io.inval.valid := io.clear_htlb || inval_one || inval_all
-  cache.io.inval.bits.all := io.clear_htlb || inval_all
-  cache.io.inval.bits.hid := io.htInval
+  cache.io.inval.valid := io.clear_htlb || cmd_inval
+  cache.io.inval.bits.all := io.clear_htlb
+  cache.io.inval.bits.hid := io.cmd.bits.hid
 
-  io.htInvald := inval_one || inval_all
+  when (cache.io.inval.fire) {
+    midas.targetutils.SynthesizePrintf(printf("[YukonHTLB] HTLB Invalidation Completed\n"))
+  }
 
   // ------------------------------------------------------------------------------------------------
   // ------------------------------------------------------------------------------------------------
@@ -584,19 +670,18 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
     )
   }
 
-  when(inval_one) {
+  when(cmd_inval) {
     midas.targetutils.SynthesizePrintf(
-      printf("HTLB.htInval: cycle=%d hid=0x%x\n", timeline.cycle, io.htInval.asUInt)
+      printf("HTLB.cmd.inval: cycle=%d hid=0x%x\n", timeline.cycle, io.cmd.bits.hid.id)
     )
   }
+  midas.targetutils.PerfCounter(cmd_inval, "htlb_ctrl_inval", "htlb_ctrl_inval")
 
   midas.targetutils.PerfCounter(io.clear_htlb, "htlb_clear", "htlb_clear")
-  midas.targetutils.PerfCounter(inval_one && !inval_all, "htlb_inval_one", "htlb_inval_one")
-  midas.targetutils.PerfCounter(inval_all, "htlb_inval_all", "htlb_inval_all")
-  midas.targetutils.PerfCounter(!io.htInval.hidZero() && !htw.io.req.ready,
+  midas.targetutils.PerfCounter(!io.cmd.bits.hid.hidZero() && !htw.io.req.ready,
     "htlb_inval_wait", "htlb_inval_wait")
 
-  val walk_start = htw.io.req.ready && io.htlb_enabled && !io.clear_htlb && !inval_one && any_miss
+  val walk_start = htw.io.req.ready && io.htlb_enabled && !io.clear_htlb && !cmd_inval && any_miss
 
   io.perf.walk_start := walk_start
   io.perf.walk_lane  := walk_lane

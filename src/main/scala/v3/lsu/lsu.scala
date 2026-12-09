@@ -769,7 +769,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
   val exe_is_handle = LSU.widthMap(memWidth)(w =>
     Mux(will_fire_load_incoming(w) ||
         will_fire_sta_incoming(w)  ||
-        will_fire_stad_incoming(w)  , Handle.isHandle(exe_req(w).bits.addr),
+        will_fire_stad_incoming(w)  , Handle.isHandle(exe_req(w).bits.addr) || Handle.isControl(exe_req(w).bits.addr),
     Mux(will_fire_sfence        (w) , false.B,
     Mux(will_fire_load_retry    (w) , ldq_retry_e.bits.is_handle,
     Mux(will_fire_sta_retry     (w) , stq_retry_e.bits.is_handle,
@@ -915,8 +915,10 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
     val handles = LSU.widthMap(memWidth)(w => Handle(exe_htlb_vaddr(w)))
     val is_ht_infinite = io.core.htSize === 0.U
     val handles_in_bounds = LSU.widthMap(memWidth)(w =>
-      handles(w).isHandle() &&
-      (is_ht_infinite || (!is_ht_infinite && handles(w).inTable(io.core.htSize))))
+      (handles(w).isHandle() &&
+       (is_ht_infinite || (!is_ht_infinite && handles(w).inTable(io.core.htSize)))) ||
+      handles(w).isControl()
+    )
     /* TODO: Somehow use !handles(w).inTable(io.core.htSize) to raise a handle
      * fault when attempting to operate on a handle outside of the handle
      * table's bounds. */

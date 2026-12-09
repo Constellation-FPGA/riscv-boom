@@ -114,6 +114,9 @@ case class BoomCoreParams(
       nSets = 4,
       nWays = 4,
     ),
+    /* This definition of lgMaxSize matches what Boom uses to build its NBDTLB.
+     * It is defined in terms of coreDataBytes = coreDataBits / 8. */
+    lgMaxSize = log2Ceil(/* xLen max fLen max vMemDataBits */ 64),
   ),
   enableHTLBSetCounters: Boolean = false, // one PerfCounter per HTLB set (walks per set)
   /** Trace state changes to handles on a per-handle basis. */

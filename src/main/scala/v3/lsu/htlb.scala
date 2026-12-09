@@ -16,7 +16,13 @@ import boom.v3.common._
  * be performed.
  */
 class HTLBReq(lgMaxSize: Int)(implicit p: Parameters) extends BoomBundle()(p) {
+  /** The address to perform handle translation on.
+   *
+   * If this is a HANDLE CONTROL "handle", then no [[HTLBResp]] will be
+   * generated and output will instead be generated on the [[HTLB.io.ctrl]] and
+   * [[HTLB.io.ctrl_st]] lines. */
   val haddr = new Handle()
+  /** The memory operation to perform. Read/write. */
   val cmd = Bits(rocket.M_SZ.W)
   /** The size/width of the requested load/store operation. */
   val size = UInt(log2Ceil(lgMaxSize + 1).W)
@@ -37,8 +43,11 @@ class HTLBReq(lgMaxSize: Int)(implicit p: Parameters) extends BoomBundle()(p) {
 /** A store command from a committed store to a control handle. See
  * [[HandleControl]]. */
 class HTLBCmd(implicit p: Parameters) extends BoomBundle()(p) {
-  val hid     = new HID() // the target of the command
+  /** The target HID for the command to operate on/against. */
+  val hid     = new HID()
+  /** The command to perform. */
   val command = HandleControl()
+  /** Data required to complete the requested command. */
   val data    = UInt(xLen.W)
 }
 

@@ -47,11 +47,14 @@ object HandleOffset {
 
 /** A hardware description of Alaska's handles for use by Yukon.
  *
- * This is defined as a "Value Class". This means the Handle object is
- * elaborated away by the Chisel compiler, only leaving the handle's underlying
- * bits.
- */
+ * This covers EVERYTHING that the Alaska runtime will ever issue for handle
+ * translation and management. THis includes normal handles and "control"
+ * handles. */
 final class Handle extends Bundle {
+  /** The handle's underlying bits.
+   *
+   * It is recommended that you do NOT use this unless absolutely necessary.
+   * You will likely prefer to use the various accessors and helpers below. */
   val handle = Bits(Handle.HANDLE_WIDTH_BITS.W)
 
   private def split() = {

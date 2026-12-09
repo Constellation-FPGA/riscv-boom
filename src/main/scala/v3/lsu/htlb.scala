@@ -460,10 +460,6 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
    * there is only one walker (HTW) and it is shared between all lanes.*/
   val cache = Module(new HTCache(cfg.htCacheCfg))
   val htw = Module(new HTW(cfg.htwCfg))
-  val hidXlateTrace = Module(new OverwritingQueue(
-    gen = new HID(),
-    entries = cfg.hteTracerCfg.entries,
-  ))
   htw.io.htBase := io.htBase
   htw.io.mem <> io.mem
   io.miss_rdy := htw.io.req.ready
@@ -476,6 +472,10 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
    * done (the LSU waits for them), so its fill is current. */
   io.cmd.ready := htw.io.req.ready
 
+  val hidXlateTrace = Module(new OverwritingQueue(
+    gen = new HID(),
+    entries = cfg.hteTracerCfg.entries,
+  ))
   /* We allow HIDs that experienced a fault during translation to be placed in
    * the translation trace, because that does provide some information for NCW. */
   hidXlateTrace.io.enq.valid := htw.io.fill.valid

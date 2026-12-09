@@ -32,44 +32,36 @@ case class HTCacheConfig(
     s"[HTCache] Cache way size must be a power of 2. You requested $nWays")
 }
 
+final class HTCacheReq extends Bundle {
+  /** The HID that is being looked up in the handle cache. */
+  val hid = new HID()
+  /** A lookup request with no side effects, for the CMD_PROBE command.
+   * Probes do not update the replacement state or the "used" bits. */
+  val probe = Bool()
+}
+
+final class HTCacheResp(cfg: HTCacheConfig)(implicit p: Parameters)
+  extends BoomBundle {
+  /** Is the HID looked-up actually a handle fault?
+   *
+   * If the handle fault was raised by the [[HTW]] and is stored in the
+   * [[HTCache]], when/if software fixes up the handle table, software
+   * must also manually invalidate the old HID before attempting to
+   * translate that newly-fixed HID again. */
+  val handle_fault = Output(Bool())
+  /** The way that had a hit. */
+  val way = Output(UInt(log2Ceil(cfg.nWays).W))
+  /** The hit entry's data. */
+  val data = Output(new HTE())
+}
+
 final class HTCacheIO(cfg: HTCacheConfig)(implicit p: Parameters)
   extends BoomBundle {
-
-  final class HTCacheLookup(cfg: HTCacheConfig) extends Bundle {
-    /** The HID that is being looked up in the handle cache. */
-    val hid = Input(Valid(new HID()))
-    /** Did the lookup request hit in the cache? */
-    val hit = Output(Bool())
-    /** Is the HID looked-up actually a handle fault?
-     *
-     * If the handle fault was raised by the [[HTW]] and is stored in the
-     * [[HTCache]], when/if software fixes up the handle table, software
-     * must also manually invalidate the old HID before attempting to
-     * translate that newly-fixed HID again.
-     *
-     * Meaningless when [[hit]] is false.B. */
-    val handle_fault = Output(Bool())
-    /** The way that had a hit. Meaningless when [[hit]] is false.B. */
-    val way = Output(UInt(log2Ceil(cfg.nWays).W))
-    /** The hit entry's data. Meaningless when [[hit]] is false.B. */
-    val data = Output(new HTE())
-    // FIXME: Should way & data become a bundle and be "hidden" inside a Valid?
-  }
-
-  /** A lookup with no side effects, for the CMD_PROBE command. */
-  final class HTCacheProbe extends Bundle {
-    /** The HID to look for. */
-    val hid = Input(new HID())
-    /** Does the cache hold a translation (not a handle fault) for the HID? */
-    val hit = Output(Bool())
-    /** The translation. Meaningless when [[hit]] is false.B. */
-    val data = Output(new HTE())
-  }
-
   /** The handle cache lookup that should be performed. */
-  val lookup = Vec(memWidth, new HTCacheLookup(cfg))
-  /** Probes do not update the replacement state or the "used" bits. */
-  val probe = Vec(memWidth, new HTCacheProbe)
+  val req = Input(Vec(memWidth, Valid(new HTCacheReq)))
+  /** Did the lookup request hit in the cache? */
+  val resp = Output(Vec(memWidth, Valid(new HTCacheResp(cfg))))
+
   /** A handle to be inserted into (fill) the [[HTCache]]. */
   val fill = Input(Valid(new HandleTranslation()))
   /** A handle to be removed from (invalidated from) the [[HTCache]]. */
@@ -131,11 +123,11 @@ final class HTCache(cfg: HTCacheConfig)(implicit p: Parameters)
   val (r_tag, r_idx) = HTLBUtils.hidSplit(io.fill.bits.hid, cfg.idxBits)
 
   /* Split the incoming lookup requests into tag & set for cache lookups. */
-  val lookup_hid_tag = io.lookup.map(l => {
-    HTLBUtils.hidSplit(l.hid.bits, cfg.idxBits)._1
+  val lookup_hid_tag = io.req.map(r => {
+    HTLBUtils.hidSplit(r.bits.hid, cfg.idxBits)._1
   })
-  val lookup_hid_set = io.lookup.map(l => {
-    HTLBUtils.hidSplit(l.hid.bits, cfg.idxBits)._2
+  val lookup_hid_set = io.req.map(r => {
+    HTLBUtils.hidSplit(r.bits.hid, cfg.idxBits)._2
   })
 
   // Use PLRU to pick way or first invalid
@@ -165,7 +157,7 @@ final class HTCache(cfg: HTCacheConfig)(implicit p: Parameters)
     // If hit returns true.B, that way holds that value.
     // This produces a Vec(nSet, Vec(nWay, Bool)) where there is a Bool for
     // every set-times-way.
-    val set_hits = VecInit(set_ways.map(io.lookup(w).hid.valid && _.hit(lookup_hid_tag(w))))
+    val set_hits = VecInit(set_ways.map(io.req(w).valid && _.hit(lookup_hid_tag(w))))
     // Ensure that the lookup logic here did not somehow have multiple hits in
     // the same set, which should be impossible. There must only be zero or one
     // hit per set.
@@ -186,27 +178,22 @@ final class HTCache(cfg: HTCacheConfig)(implicit p: Parameters)
 
   for (w <- 0 until memWidth) {
     val this_lane_hit = real_hits(w).asUInt.orR
-    io.lookup(w).hit  := this_lane_hit
-    io.lookup(w).way  := hit_way(w)
-    io.lookup(w).data := entries(lookup_hid_set(w))(hit_way(w)).data
-    io.lookup(w).handle_fault := entries(lookup_hid_set(w))(hit_way(w)).data.fault
+    io.resp(w).valid  := this_lane_hit
+    io.resp(w).bits.way  := hit_way(w)
+    io.resp(w).bits.data := entries(lookup_hid_set(w))(hit_way(w)).data
+    io.resp(w).bits.handle_fault := entries(lookup_hid_set(w))(hit_way(w)).data.fault
 
     /* Mark an entry in the handle cached as "used" when there was a request
      * has a hit.
      *
+     * Probe lookups are intended to provide side-band information to the Alaska
+     * runtime to make object-placement decisions. It should not affect the
+     * tracking of handle usage within the cache.
+     *
      * The fill write is last in the source file, so fills win. */
-    when(io.lookup(w).hid.valid && this_lane_hit) {
+    when(io.req(w).valid && this_lane_hit && !io.req(w).bits.probe) {
       used(lookup_hid_set(w))(OHToUInt(real_hits(w))) := true.B
     }
-  }
-
-  /* Probe (per lane): the lookup's tag compare without its side effects. */
-  for (w <- 0 until memWidth) {
-    val (p_tag, p_set) = HTLBUtils.hidSplit(io.probe(w).hid, cfg.idxBits)
-    val p_hits  = VecInit(entries(p_set).map(_.hit(p_tag))).asUInt
-    val p_entry = entries(p_set)(OHToUInt(p_hits)).data
-    io.probe(w).hit  := p_hits.orR && !p_entry.fault
-    io.probe(w).data := HTE(p_entry.invalid, p_entry.no_read, p_entry.no_write, p_entry.addr)
   }
 
   /* Insert the handle's translation into the HTCache. */

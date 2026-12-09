@@ -231,10 +231,6 @@ sealed abstract class HTLB(cfg: HTLBConfig)(implicit p: Parameters)
     io.htlb_enabled && io.req(w).valid && io.req(w).bits.haddr.isHandle() && !io.req(w).bits.passthrough
   })
 
-  // These are bit patterns, not UInts, but this is the easiest way to make
-  // the type system happy right now.
-  private val HANDLE_FAULT_LD = "b00".U
-  private val HANDLE_FAULT_ST = "b01".U
   protected def handle_fault_haddr_resp(handle: Handle, cmd: UInt) = {
     require(cmd.getWidth == rocket.M_SZ,
       "Memory command is wrong width to build handle fault response addr for xTVAL CSR")

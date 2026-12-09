@@ -307,11 +307,15 @@ object HandleControl extends ChiselEnum {
    * does not start a walk. */
   val CMD_PROBE = Value(2.U(CMD_SIZE.W))
 
+  /** Dequeue an entry from the lossy handle tracing queue in the HTLB. */
+  val CMD_DEQUEUE = Value(3.U(CMD_SIZE.W))
+
   /** The set of possible commands which only perform reads. These should only
    * be attached to load instructions. */
   private val readCmds = Set(
     CMD_MAGIC_TEST,
     CMD_PROBE,
+    CMD_DEQUEUE,
   ).toSeq
 
   /** The set of possible commands which perform writes, potentially reading in

@@ -4,6 +4,7 @@ import chisel3._
 import chisel3.util._
 
 import org.chipsalliance.cde.config.Parameters
+import freechips.rocketchip.rocket
 
 /** Type-level representation of an Alaska handle's ID.
 */
@@ -104,6 +105,21 @@ final class Handle extends Bundle {
   def isControlAccess(size: UInt): Bool = isControl() &&
     size === HandleControl.COMMAND_SHIFT.U &&
     offset.offset(HandleControl.COMMAND_SHIFT - 1, 0) === 0.U
+
+  /** Return true.B if a memory operation with command CMD and SIZE (log2 of
+   * the bytes) to these bits is a handle control command: a control access
+   * (see [[isControlAccess]]) of a known command, by a plain load (M_XRD) for
+   * a read command or a plain store (M_XWR) for a write command.
+   *
+   * The HTLB serves exactly these operations. Any other operation to a control
+   * handle, such as a byte load, an AMO or a store to a read command, is a
+   * normal virtual address: the DTLB translates it or raises a fault. */
+  def isControlCommand(cmd: UInt, size: UInt): Bool = {
+    val (command, known) = controlCommand()
+    isControlAccess(size) && known &&
+      Mux(cmd === rocket.M_XWR, HandleControl.isWriteCmd(command),
+        cmd === rocket.M_XRD && HandleControl.isReadCmd(command))
+  }
 
   /** Return true.B if this handle is within the bounds of the handle table,
     * based on the provided HTSIZE. Otherwise, return false.B. */

@@ -269,9 +269,11 @@ sealed abstract class HTLB(cfg: HTLBConfig)(implicit p: Parameters)
   /* Requirements on HTLB requests. */
   for (w <- 0 until memWidth) {
     /* If the HTLB is on and we get a valid request, check that the requests
-     * fields are sane. */
+     * fields are sane: only handles and handle control commands do not pass
+     * through. */
+    val haddr = io.req(w).bits.haddr
     assert(implies(io.htlb_enabled && io.req(w).valid,
-                   implies(!(io.req(w).bits.haddr.isHandle() || io.req(w).bits.haddr.isControl()),
+                   implies(!(haddr.isHandle() || haddr.isControlCommand(io.req(w).bits.cmd, io.req(w).bits.size)),
                            io.req(w).bits.passthrough)),
       cf"[htlb] Handle translation request for non-handle address ${io.req(w).bits.haddr} must be marked as passthrough")
   }
@@ -280,12 +282,11 @@ sealed abstract class HTLB(cfg: HTLBConfig)(implicit p: Parameters)
   for (w <- 0 until memWidth) {
     /* A handle translation request for something that does not "look like" a
      * handle or is marked as passthrough must NEVER miss. */
-    assert(implies(!resp_for_handle(w) && !io.req(w).bits.haddr.isControl(),
-                   !io.resp(w).miss),
+    assert(implies(!resp_for_handle(w), !io.resp(w).miss),
       "[htlb] Non-handle request must response as a \"miss\"")
 
     /* Only translation requests for handles can produce handle faults. */
-    assert(implies(!resp_for_handle(w) && !io.req(w).bits.haddr.isControl(),
+    assert(implies(!resp_for_handle(w),
                    !io.resp(w).handle_fault.ld && !io.resp(w).handle_fault.st),
       "[htlb] Only translations requests for handles can produce handle faults")
   }
@@ -482,15 +483,19 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
   * returned.
   *
   * Remember that the HTCache "hits" for handle faults too! So we must
-  * distinguish between lookup hits from actual misses and handle faults. */
+  * distinguish between lookup hits from actual misses and handle faults.
+  *
+  * Only a handle can miss. A handle control command also looks up the
+  * HTCache (PROBE reads the entry), but it never starts a walk. */
   val htlb_miss = LSU.widthMap(memWidth)(w => {
-    io.req(w).valid && !io.req(w).bits.passthrough && !cache.io.resp(w).valid
+    resp_for_handle(w) && !cache.io.resp(w).valid
   })
 
   for (w <- 0 until memWidth) {
     cache.io.req(w).valid := io.req(w).valid && !io.req(w).bits.passthrough
     cache.io.req(w).bits.hid  := hids(w)
-    cache.io.req(w).bits.probe := io.req(w).bits.haddr.controlCommandUnsafe() === HandleControl.CMD_PROBE
+    cache.io.req(w).bits.probe := io.req(w).bits.haddr.isControl() &&
+      io.req(w).bits.haddr.controlCommandUnsafe() === HandleControl.CMD_PROBE
   }
 
   // Walker arbitration: the lowest lane that misses starts the walk. A miss on
@@ -609,13 +614,14 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
     * through this code, including non-handle control operations. */
     val command = haddr.controlCommandUnsafe()
 
-    /* Is this lane currently handling a handle control load/store? */
+    /* Is this lane currently handling a handle control command? The command
+     * matches the operation: a plain load for a read command, a plain store
+     * for a write command (see [[Handle.isControlCommand]]). */
     val access  = io.htlb_enabled && io.req(w).valid &&
-      haddr.isControlAccess(io.req(w).bits.size) &&
+      haddr.isControlCommand(io.req(w).bits.cmd, io.req(w).bits.size) &&
       !io.req(w).bits.passthrough
 
-    io.ctrl(w).valid := access && rocket.isRead(io.req(w).bits.cmd) &&
-      HandleControl.isReadCmd(command)
+    io.ctrl(w).valid := access && HandleControl.isReadCmd(command)
 
     io.ctrl(w).bits  := Mux(command === HandleControl.CMD_PROBE,
       Mux(cache.io.resp(w).valid,
@@ -624,8 +630,7 @@ final class YukonHTLB(cfg: HTLBConfig)(implicit p: Parameters)
       HandleControl.testPattern(haddr.hid)
     )
 
-    io.ctrl_st(w) := access && rocket.isWrite(io.req(w).bits.cmd) &&
-      HandleControl.isWriteCmd(command)
+    io.ctrl_st(w) := access && HandleControl.isWriteCmd(command)
   }
 
   // Invalidation

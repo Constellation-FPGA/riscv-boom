@@ -103,6 +103,12 @@ class HTE(implicit p: Parameters)
   val no_read = Bool()
   /** If true.B, then this handle cannot be written/stored to. */
   val no_write = Bool()
+  /** If true.B, then this handle should be traced and put into the tracing
+   * queue for later tracking.
+   *
+   * NOTE: Not called `trace` because [[BoomBundle]]'s `HasBoomCoreParameters`
+   * mixin trait already defines that name as a Scala-level Boolean. */
+  val htrace = Bool()
 
   /** The address a handle was translated to. */
   val addr = UInt(maxSVAddrBits.W)
@@ -117,7 +123,8 @@ class HTE(implicit p: Parameters)
 }
 
 final object HTE {
-  def apply(invalid: Bool, no_read: Bool, no_write: Bool, addr: UInt)
+  def apply(invalid: Bool, no_read: Bool, no_write: Bool, htrace: Bool,
+            addr: UInt)
            (implicit p: Parameters): HTE = {
     val hte = Wire(new HTE())
     require(addr.getWidth == hte.addr.getWidth,
@@ -125,6 +132,7 @@ final object HTE {
     hte.invalid := invalid
     hte.no_read := no_read
     hte.no_write := no_write
+    hte.htrace := htrace
     hte.addr := addr
     hte
   }
@@ -134,6 +142,7 @@ final object HTE {
     hte.invalid := false.B
     hte.no_read := false.B
     hte.no_write := false.B
+    hte.htrace := false.B
     hte.addr := 0.U
     hte
   }

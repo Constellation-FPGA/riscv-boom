@@ -115,6 +115,7 @@ final class HTW(cfg: HTWConfig)(implicit p: Parameters)
         invalid = ignored(ignoredBits - 1),
         no_read = ignored(ignoredBits - 2),
         no_write = ignored(ignoredBits - 3),
+        htrace = ignored(ignoredBits - 4),
         addr = addr,
       )
     }
